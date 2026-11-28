@@ -10,6 +10,7 @@ from ..base import como_usuario, en_viajes
 from ..cifrado import Llave
 from ..formato import a_camel
 from ..llaves import llave_requerida
+from ..permisos import solo_jefe
 from ..sobres import Cofre
 from .comun import (
     LEER_CLAVES,
@@ -20,7 +21,7 @@ from .comun import (
     existe,
     insertar_ajuste,
 )
-from . import facturas
+from . import devoluciones, facturas
 from .ventas import con_items
 
 router = APIRouter(tags=["Caja"])
@@ -90,19 +91,28 @@ def _efectivo(cofre: Cofre, ventas: list[dict]) -> Decimal:
     return sum((v["total"] for v in cofre.abrir_todas("ventas", ventas) if v["medio_pago"] == "efectivo"), Decimal(0))
 
 
+def _devuelto(cofre: Cofre, filas: list[dict]) -> Decimal:
+    """Lo que salió de la caja en efectivo por devoluciones (rutas/devoluciones.py)."""
+    return sum((d["monto"] for d in cofre.abrir_todas("devoluciones", filas) if d["medio_pago"] == "efectivo"), Decimal(0))
+
+
 @router.post("/comercios/{comercio_id}/caja/cerrar")
 def cerrar(comercio_id: int, datos: CerrarCaja, tareas: BackgroundTasks, usuario: Usuario = Depends(usuario_actual),
            llave: Llave = Depends(llave_requerida)):
-    """Cierra con arqueo: esperado = con lo que abrió + lo cobrado en efectivo (sin las ventas anuladas).
+    """Cierra con arqueo: esperado = con lo que abrió + lo cobrado en efectivo (sin las ventas anuladas) − lo devuelto
+    en efectivo (las devoluciones de hoy salen de esta caja).
     Si el jefe tiene los avisos prendidos, le llega el arqueo con el resumen del día (por Telegram y/o por mail)."""
     with en_viajes(usuario) as viaje:
         # Primer viaje: todo lo que hace falta leer (el comercio trabado: que no se cuele una venta mientras se cuenta)
-        comercios, claves, cajas, ventas, fichas = viaje(
+        comercios, claves, cajas, ventas, devueltas, fichas = viaje(
             (LEER_COMERCIO + " for no key update", (comercio_id,)), (LEER_CLAVES, None),
             ("select * from public.cajas where comercio_id = %s and cerrada is null for update", (comercio_id,)),
             ("""select v.comercio_id, v.medio_pago, v.sobre from public.ventas v
                 join public.cajas c on c.id = v.caja_id and c.comercio_id = %s and c.cerrada is null
                 where v.medio_pago = 'efectivo' and v.anulada is null""", (comercio_id,)),
+            ("""select d.comercio_id, d.medio_pago, d.sobre from public.devoluciones d
+                join public.cajas c on c.id = d.caja_id and c.comercio_id = %s and c.cerrada is null
+                where d.medio_pago = 'efectivo'""", (comercio_id,)),
             (avisos.FICHA, None),
         )
         comercio = existe(comercios)
@@ -111,7 +121,7 @@ def cerrar(comercio_id: int, datos: CerrarCaja, tareas: BackgroundTasks, usuario
         if not cajas:
             raise HTTPException(409, "La caja ya está cerrada.")
         caja = cofre.abrir("cajas", cajas[0])
-        efectivo = _efectivo(cofre, ventas)
+        efectivo = _efectivo(cofre, ventas) - _devuelto(cofre, devueltas)
         sobre = cofre.actualizar("cajas", caja, efectivo_esperado=caja["monto_inicial"] + efectivo,
                                  efectivo_contado=datos.efectivoContado, nota=datos.nota.strip())
         ficha = fichas[0] if fichas else None
@@ -131,7 +141,7 @@ def cerrar(comercio_id: int, datos: CerrarCaja, tareas: BackgroundTasks, usuario
 def relevo(comercio_id: int, datos: Relevo, tareas: BackgroundTasks, usuario: Usuario = Depends(usuario_actual),
            llave: Llave = Depends(llave_requerida)):
     """Relevo de turno (como registrarRelevo de la página): el que se va cuenta el efectivo y se compara
-    con lo de SU turno (con lo que arrancó + lo cobrado en efectivo desde el último relevo).
+    con lo de SU turno (con lo que arrancó + lo cobrado en efectivo desde el último relevo − lo devuelto en efectivo).
     La caja sigue abierta y queda a nombre del que entra: un empleado de la lista que cargó el jefe, o el jefe."""
     with como_usuario(usuario) as con:
         cofre = Cofre(con, llave)
@@ -158,15 +168,21 @@ def relevo(comercio_id: int, datos: Relevo, tareas: BackgroundTasks, usuario: Us
             "select id, comercio_id, medio_pago, sobre from public.ventas where caja_id = %s and id > %s",
             (caja["id"], desde_venta),
         ).fetchall()
-        esperado = inicial + _efectivo(cofre, tramo)
+        # Las devoluciones del turno, igual: las posteriores a la última que contó el relevo anterior
+        desde_devolucion = (ultimo["ultima_devolucion_id"] or 0) if ultimo else 0
+        devueltas = con.execute(
+            "select id, comercio_id, medio_pago, sobre from public.devoluciones where caja_id = %s and id > %s",
+            (caja["id"], desde_devolucion),
+        ).fetchall()
+        esperado = inicial + _efectivo(cofre, tramo) - _devuelto(cofre, devueltas)
         contado = Decimal(str(datos.efectivoContado))
         sobre = cofre.cerrar("relevos", comercio_id, {"esperado": esperado, "contado": contado,
                                                       "diferencia": contado - esperado, "nota": datos.nota.strip()})
         fila = con.execute(
-            """insert into public.relevos (comercio_id, caja_id, sale, entra, ultima_venta_id, turno, sobre)
-               values (%s, %s, %s, %s, %s, %s, %s) returning *""",
+            """insert into public.relevos (comercio_id, caja_id, sale, entra, ultima_venta_id, ultima_devolucion_id, turno, sobre)
+               values (%s, %s, %s, %s, %s, %s, %s, %s) returning *""",
             (comercio_id, caja["id"], caja["responsable"], quien, max((v["id"] for v in tramo), default=desde_venta),
-             datos.turno, sobre),
+             max((d["id"] for d in devueltas), default=desde_devolucion), datos.turno, sobre),
         ).fetchone()
         caja = con.execute(
             "update public.cajas set responsable = %s where id = %s returning *", (quien, caja["id"])
@@ -214,7 +230,10 @@ def _motivo(texto: str) -> str:
 def anular_venta(caja_id: int, datos: AnularVenta, usuario: Usuario = Depends(usuario_actual),
                  llave: Llave = Depends(llave_requerida)):
     """La venta no se borra: queda marcada como anulada y la mercadería vuelve al stock.
-    Si era la cuota de un socio, la cuota queda anulada y el socio vuelve a como estaba."""
+    Si era la cuota de un socio, la cuota queda anulada y el socio vuelve a como estaba.
+    Si ya tuvo devoluciones, se anula lo que queda: vuelve al stock lo que no se devolvió, y el ajuste es por la plata
+    que no se devolvió (lo devuelto ya salió de la caja del día de la devolución). Solo el jefe."""
+    solo_jefe(llave)
     motivo = _motivo(datos.motivo)
     with como_usuario(usuario, llave, "anulacion") as con:
         cofre = Cofre(con, llave)
@@ -224,18 +243,30 @@ def anular_venta(caja_id: int, datos: AnularVenta, usuario: Usuario = Depends(us
         ).fetchone()
         if venta is None or venta["anulada"] is not None:
             raise HTTPException(409, "Esa venta no está en la caja o ya se anuló.")
+        detalle, queda = devoluciones.de_la_venta(con, cofre, cofre.abrir("ventas", venta))
+        tuvo_devoluciones = any(d["queda"] < d["cantidad"] for d in detalle)
+        if tuvo_devoluciones and queda <= 0 and all(d["queda"] <= 0 for d in detalle if d["producto_id"] is not None):
+            raise HTTPException(409, "Esa venta ya se devolvió entera: no queda nada para anular.")
         nota = _nota_de_credito_si_hace_falta(con, cofre, venta["id"], datos.hechoPor.strip())
         venta = cofre.abrir("ventas", con.execute(
             "update public.ventas set anulada = now() where id = %s returning *", (venta["id"],)
         ).fetchone())
-        ajuste = insertar_ajuste(con, cofre, caja, datos.hechoPor, "anular_venta", venta["id"], venta["total"], motivo)
-        productos = con.execute(
-            """update public.productos p set stock = p.stock + d.cantidad
-               from (select producto_id, sum(cantidad) as cantidad from public.ventas_detalle
-                     where venta_id = %s and producto_id is not null group by producto_id) d
-               where p.id = d.producto_id returning p.*""",
-            (venta["id"],),
-        ).fetchall()
+        ajuste = insertar_ajuste(con, cofre, caja, datos.hechoPor, "anular_venta", venta["id"], queda, motivo)
+        # Vuelve lo que no se devolvió antes (lo devuelto ya volvió, o se descartó, con su devolución)
+        vuelve: dict[int, Decimal] = {}
+        for d in detalle:
+            if d["producto_id"] is not None and d["queda"] > 0:
+                vuelve[d["producto_id"]] = vuelve.get(d["producto_id"], Decimal(0)) + d["queda"]
+        productos = []
+        if vuelve:
+            ids = sorted(vuelve)
+            con.execute("select id from public.productos where id = any(%s) order by id for update", (ids,))  # en orden
+            productos = con.execute(
+                """update public.productos p set stock = p.stock + v.cantidad
+                   from unnest(%s::bigint[], %s::numeric[]) as v(id, cantidad)
+                   where p.id = v.id returning p.*""",
+                (ids, [str(vuelve[i]) for i in ids]),
+            ).fetchall()
 
         socio = None
         cuota = con.execute(
@@ -304,7 +335,8 @@ def _nota_de_credito_si_hace_falta(con, cofre: Cofre, venta_id: int, hecha_por: 
 
 @router.post("/cajas/{caja_id}/recontar", status_code=201)
 def recontar(caja_id: int, datos: Recontar, usuario: Usuario = Depends(usuario_actual), llave: Llave = Depends(llave_requerida)):
-    """Corrige el efectivo contado. El conteo original queda guardado; vale el último."""
+    """Corrige el efectivo contado. El conteo original queda guardado; vale el último. Solo el jefe."""
+    solo_jefe(llave)
     motivo = _motivo(datos.motivo)
     with como_usuario(usuario) as con:
         cofre = Cofre(con, llave)

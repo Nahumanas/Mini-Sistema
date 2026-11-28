@@ -21,16 +21,17 @@ const TIPOS: Record<Salida["tipo"], { texto: string; tono: "gris" | "amarillo" |
 export function PanelDelDia() {
   const comercio = useComercioActivo();
   const esJefe = useEsJefe();
-  const { ventas, compras, gastos, retiros, proveedores } = useDatos();
+  const { ventas, devoluciones, compras, gastos, retiros, proveedores } = useDatos();
   const [dia, setDia] = useState(hoy());
 
-  const delDia = ventasEntre(ventas, dia, dia, [comercio.id]);
+  // Las devoluciones del día entran como ventas en negativo: lo cobrado, los medios y lo más vendido ya las restan
+  const delDia = ventasEntre(ventas, dia, dia, [comercio.id], devoluciones);
   const semanaPasada = sumarDias(dia, -7);
   const r = resumen(delDia);
-  const antes = resumen(ventasEntre(ventas, semanaPasada, semanaPasada, [comercio.id]));
+  const antes = resumen(ventasEntre(ventas, semanaPasada, semanaPasada, [comercio.id], devoluciones));
   const medios = porMedio(delDia);
   const ranking = rankingProductos(delDia).slice(0, 5);
-  const ultimas = [...delDia].reverse().slice(0, 8);
+  const ultimas = [...delDia].sort((a, b) => b.fecha.localeCompare(a.fecha)).slice(0, 8);
   const comparado = `vs. el ${diaDeLaSemana(semanaPasada)} pasado`;
   const salio = salidasDelDia({ compras, gastos, retiros, proveedores }, comercio.id, dia, r.total);
 
@@ -53,6 +54,11 @@ export function PanelDelDia() {
         <Kpi titulo="Ticket promedio" valor={pesos(r.ticketPromedio)} cambio={cambio(r.ticketPromedio, antes.ticketPromedio)} />
         {esJefe && <Kpi titulo="Ganancia bruta" valor={pesos(r.ganancia)} detalle={r.total ? `${Math.round((r.ganancia / r.total) * 100)} % de lo cobrado` : undefined} />}
       </div>
+      {r.devuelto > 0 && (
+        <p className="-mt-2 text-sm text-texto-suave">
+          Lo cobrado ya tiene restados {pesos(r.devuelto)} de {delDia.filter((v) => v.devolucion).length === 1 ? "1 devolución" : `${delDia.filter((v) => v.devolucion).length} devoluciones`}.
+        </p>
+      )}
 
       {delDia.length === 0 ? (
         <Vacio icono={BarChart3}>Todavía no hay ventas este día. Cuando cobres algo en Caja, aparece acá.</Vacio>
@@ -103,7 +109,10 @@ export function PanelDelDia() {
               <Tabla columnas={[{ texto: "Hora" }, { texto: "N°", ocultarCelular: true }, { texto: "Pago" }, { texto: "Total", derecha: true }]}>
                 {ultimas.map((v) => (
                   <tr key={v.id}>
-                    <td className="px-4 py-2.5">{hora(v.fecha)}</td>
+                    <td className="px-4 py-2.5">
+                      {hora(v.fecha)}
+                      {v.devolucion && <span className="ml-2 text-sm text-texto-suave">Devolución</span>}
+                    </td>
                     <td className="hidden px-4 py-2.5 text-texto-suave sm:table-cell">{v.numero}</td>
                     <td className="px-4 py-2.5">{MEDIOS_DE_PAGO[v.medioPago]}</td>
                     <td className="px-4 py-2.5 text-right font-medium">{pesos(v.total)}</td>

@@ -1,10 +1,11 @@
 "use client";
 
 import { useState } from "react";
-import { Ban, Calculator, History, Lock, LockOpen, Repeat } from "lucide-react";
+import { Ban, Calculator, History, Lock, LockOpen, Repeat, Undo2 } from "lucide-react";
 import { arqueoAjustado, atendieron, type EventoCaja, lineaDeTiempo } from "@/lib/caja";
+import { estadoDevolucion, loQueQuedaDeLaVenta } from "@/lib/devoluciones";
 import { ddmm, diaDeLaSemana, hora } from "@/lib/fechas";
-import { MEDIOS_DE_PAGO, pesos } from "@/lib/formato";
+import { MEDIOS_DE_PAGO, medioEnFrase, pesos } from "@/lib/formato";
 import type { Factura } from "@/lib/api";
 import { numeroFactura } from "@/lib/factura";
 import type { Caja } from "@/lib/tipos";
@@ -19,7 +20,7 @@ import { Boton, Campo, Chip, claseInput, Encabezado, Segmentado, Tabla, Tarjeta,
 // corregir el efectivo contado), que queda anotado con fecha, quién y por qué.
 export function CajasAnteriores() {
   const comercio = useComercioActivo();
-  const { cajas, ventas, relevos, ajustes } = useDatos();
+  const { cajas, ventas, devoluciones, relevos, ajustes } = useDatos();
   const [elegidaId, setElegidaId] = useState<number | null>(null);
 
   const suyas = cajas
@@ -52,6 +53,8 @@ export function CajasAnteriores() {
         >
           {suyas.map((c) => {
             const validas = ventas.filter((v) => v.cajaId === c.id && !v.anulada);
+            // Lo cobrado en la caja menos lo que se devolvió desde ella (las devoluciones de una venta anulada no cuentan)
+            const devuelto = devoluciones.filter((d) => d.cajaId === c.id && !d.ventaAnulada).reduce((t, d) => t + d.monto, 0);
             const arqueo = c.cerrada ? arqueoAjustado(c, ventas, ajustes) : null;
             return (
               <tr key={c.id} onClick={() => setElegidaId(c.id === elegidaId ? null : c.id)} className={`cursor-pointer hover:bg-superficie-suave ${c.id === elegidaId ? "bg-superficie-suave" : ""}`}>
@@ -60,7 +63,7 @@ export function CajasAnteriores() {
                 </td>
                 <td className="px-4 py-2.5">{atendieron(c, relevos)}</td>
                 <td className="hidden px-4 py-2.5 text-right sm:table-cell">{validas.length}</td>
-                <td className="hidden px-4 py-2.5 text-right sm:table-cell">{pesos(validas.reduce((t, v) => t + v.total, 0))}</td>
+                <td className="hidden px-4 py-2.5 text-right sm:table-cell">{pesos(validas.reduce((t, v) => t + v.total, 0) - devuelto)}</td>
                 <td className="px-4 py-2.5 text-right">{arqueo ? <Diferencia valor={arqueo.diferencia} /> : <Chip tono="verde">Abierta</Chip>}</td>
                 <td className="px-4 py-2.5 text-right">{arqueo && arqueo.ajustes.length > 0 && <Chip tono="amarillo">{arqueo.ajustes.length === 1 ? "1 ajuste" : `${arqueo.ajustes.length} ajustes`}</Chip>}</td>
               </tr>
@@ -80,9 +83,10 @@ function Diferencia({ valor }: { valor: number }) {
 }
 
 function DetalleCaja({ caja }: { caja: Caja }) {
-  const { ventas, relevos, ajustes, comercios } = useDatos();
+  const { ventas, devoluciones, relevos, ajustes, comercios } = useDatos();
   const turnos = comercios.find((c) => c.id === caja.comercioId)?.turnos ?? [];
-  const eventos = lineaDeTiempo(caja, ventas, relevos, turnos);
+  const eventos = lineaDeTiempo(caja, ventas, relevos, turnos, devoluciones);
+  const devueltas = devoluciones.filter((d) => d.cajaId === caja.id).sort((a, b) => a.fecha.localeCompare(b.fecha) || a.id - b.id);
   const arqueo = caja.cerrada ? arqueoAjustado(caja, ventas, ajustes) : null;
 
   return (
@@ -93,6 +97,28 @@ function DetalleCaja({ caja }: { caja: Caja }) {
             <Evento key={i} evento={e} />
           ))}
         </ol>
+        {devueltas.length > 0 && (
+          <div className="mt-5 flex flex-col gap-2 border-t border-borde pt-4">
+            <h3 className="font-medium">Devoluciones que salieron de esta caja</h3>
+            <ul className="flex flex-col gap-2 text-sm">
+              {devueltas.map((d) => (
+                <li key={d.id} className="flex gap-3 rounded-md border border-borde bg-superficie-suave p-3">
+                  <Undo2 className="mt-0.5 size-4 shrink-0 text-texto-suave" />
+                  <div className="min-w-0">
+                    <p className="font-medium">
+                      Venta N° {d.ventaNumero}: {pesos(d.monto)} en {medioEnFrase(d.medioPago)}
+                      {d.ventaAnulada && <span className="font-normal text-texto-suave"> · la venta se anuló después</span>}
+                    </p>
+                    <p className="text-texto-suave">{d.items.map((i) => `${i.cantidad} x ${i.nombre}${i.destino === "stock" ? "" : i.destino === "roto" ? " (roto, se tiró)" : " (vencido)"}`).join(", ")}</p>
+                    <p className="text-texto-suave">
+                      {d.hechaPor} · {ddmm(d.fecha)} {hora(d.fecha)} · “{d.motivo}”
+                    </p>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
       </Tarjeta>
 
       {arqueo ? (
@@ -177,7 +203,8 @@ function Evento({ evento: e }: { evento: EventoCaja }) {
               )}
             </p>
             <p className="numeros text-sm text-texto-suave">
-              {e.cantidad === 1 ? "1 venta" : `${e.cantidad} ventas`} · {pesos(e.total)} · tendría que haber {pesos(e.esperado)}
+              {e.cantidad === 1 ? "1 venta" : `${e.cantidad} ventas`} · {pesos(e.total)}
+              {e.devoluciones > 0 && <> (ya restadas {e.devoluciones === 1 ? "1 devolución" : `${e.devoluciones} devoluciones`})</>} · tendría que haber {pesos(e.esperado)}
               {e.contado != null && <> · contó {pesos(e.contado)}</>}
             </p>
             {e.diferencia != null && (
@@ -194,7 +221,7 @@ function Evento({ evento: e }: { evento: EventoCaja }) {
 }
 
 function NuevoAjuste({ caja }: { caja: Caja }) {
-  const { ventas, anularVenta, recontarEfectivo } = useDatos();
+  const { ventas, devoluciones, anularVenta, recontarEfectivo } = useDatos();
   const quien = useSesion((s) => s.sesion?.nombre ?? "");
   const avisar = useInterfaz((s) => s.avisar);
   const [tipo, setTipo] = useState<"anular" | "recontar">("anular");
@@ -204,7 +231,8 @@ function NuevoAjuste({ caja }: { caja: Caja }) {
   const [error, setError] = useState("");
   const [enviando, setEnviando] = useState(false);
 
-  const validas = ventas.filter((v) => v.cajaId === caja.id && !v.anulada).sort((a, b) => b.fecha.localeCompare(a.fecha));
+  // Las devueltas enteras ya no tienen nada para anular; de las parciales se anula lo que queda
+  const validas = ventas.filter((v) => v.cajaId === caja.id && !v.anulada && estadoDevolucion(v, devoluciones) !== "entera").sort((a, b) => b.fecha.localeCompare(a.fecha));
 
   async function guardar(e: React.FormEvent) {
     e.preventDefault();
@@ -256,6 +284,7 @@ function NuevoAjuste({ caja }: { caja: Caja }) {
             {validas.map((v) => (
               <option key={v.id} value={v.id}>
                 N° {v.numero} · {hora(v.fecha)} · {pesos(v.total)} · {MEDIOS_DE_PAGO[v.medioPago]} · {v.items.map((i) => `${i.cantidad} x ${i.nombre}`).join(", ")}
+                {estadoDevolucion(v, devoluciones) === "parcial" ? ` · parcialmente devuelta: se anula lo que queda (${pesos(loQueQuedaDeLaVenta(v, devoluciones).plata)})` : ""}
               </option>
             ))}
           </select>

@@ -8,12 +8,13 @@ import { nombreComparable } from "@/lib/empleados";
 import { dentroDelHorario, turnoDeLaHora, turnoEntre } from "@/lib/horarios";
 import { type MedioDePago, pesos } from "@/lib/formato";
 import { calcular } from "@/lib/promos";
-import { useComercioActivo, useSesion } from "@/store/comercio";
+import { useComercioActivo, useEsJefe, useSesion } from "@/store/comercio";
 import { useItemsDe } from "@/store/carrito";
 import { useDatos } from "@/store/datos";
 import { useSinInternet } from "@/store/nube";
 import { Encabezado } from "../ui/base";
 import { AbrirCaja, CerrarCaja, RelevoTurno } from "./AperturaCierre";
+import { BotonDevolucion } from "./Devolucion";
 import { BarraIngreso } from "./BarraIngreso";
 import { useMercadoPago } from "./CobroConQr";
 import { PieCobro } from "./PieCobro";
@@ -24,7 +25,8 @@ import { TablaCarrito } from "./TablaCarrito";
 export function PointOfSale() {
   const comercio = useComercioActivo();
   const sesion = useSesion((s) => s.sesion);
-  const { cajas, relevos, ventas, productos: todos, promos: todasLasPromos } = useDatos();
+  const esJefe = useEsJefe();
+  const { cajas, relevos, ventas, devoluciones, productos: todos, promos: todasLasPromos } = useDatos();
   const items = useItemsDe(comercio.id);
   const escaner = useRef<HTMLInputElement>(null);
   const [medio, setMedio] = useState<MedioDePago>("efectivo");
@@ -84,7 +86,7 @@ export function PointOfSale() {
   // Avisos según los horarios que cargó el jefe (en Mis comercios)
   const momento = ahora();
   const turnoDeAhora = turnoDeLaHora(comercio.turnos, hora(momento));
-  const turnoDeQuienAtiende = turnoEntre(comercio.turnos, turnoEnCurso(caja, ventas, relevos).desde, momento);
+  const turnoDeQuienAtiende = turnoEntre(comercio.turnos, turnoEnCurso(caja, ventas, relevos, devoluciones).desde, momento);
   const avisoHorario =
     turnoDeQuienAtiende && turnoDeAhora?.nombre !== turnoDeQuienAtiende.nombre
       ? `Terminó el turno ${turnoDeQuienAtiende.nombre} (${turnoDeQuienAtiende.desde} a ${turnoDeQuienAtiende.hasta}). Si cambia quien atiende, tocá Relevo de turno.`
@@ -121,6 +123,8 @@ export function PointOfSale() {
             <Repeat className="size-3.5" />
             Relevo de turno
           </button>
+          {/* Devolver una venta: solo el jefe (la plata sale de esta caja y el stock vuelve) */}
+          {esJefe && <BotonDevolucion comercioId={comercio.id} />}
           <button
             onClick={() => setCerrando(true)}
             disabled={sinInternet}

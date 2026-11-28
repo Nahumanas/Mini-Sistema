@@ -57,19 +57,21 @@ function Atajos({ gimnasio = false }: { gimnasio?: boolean }) {
 /** Los números de hoy, la semana y el mes de esos comercios, comparados con el período anterior. */
 function useKpis(comercioIds: number[]) {
   const ventas = useDatos((s) => s.ventas);
+  const devoluciones = useDatos((s) => s.devoluciones);
   return (["hoy", "semana", "mes"] as const).map((p) => {
     const r = rango(p);
-    const actual = resumen(ventasEntre(ventas, r.desde, r.hasta, comercioIds));
-    const antes = resumen(ventasEntre(ventas, r.antesDesde, r.antesHasta, comercioIds));
+    const actual = resumen(ventasEntre(ventas, r.desde, r.hasta, comercioIds, devoluciones));
+    const antes = resumen(ventasEntre(ventas, r.antesDesde, r.antesHasta, comercioIds, devoluciones));
     return { nombre: r.nombre, ...actual, cambio: cambio(actual.total, antes.total) };
   });
 }
 
 function useUltimos30(comercioIds: number[]) {
   const ventas = useDatos((s) => s.ventas);
+  const devoluciones = useDatos((s) => s.devoluciones);
   const fecha = hoy();
   const desde = sumarDias(fecha, -29);
-  return porDia(ventasEntre(ventas, desde, fecha, comercioIds), desde, fecha).map((d) => ({ ...d, dia: ddmm(d.fecha) }));
+  return porDia(ventasEntre(ventas, desde, fecha, comercioIds, devoluciones), desde, fecha).map((d) => ({ ...d, dia: ddmm(d.fecha) }));
 }
 
 /** Cuántos avisos tiene un comercio: stock bajo, mercadería vencida y (en un gimnasio) cómo están las cuotas. */
@@ -166,7 +168,7 @@ function InsigniaCaja({ caja }: { caja?: { responsable: string; abierta: string 
 function VistaTodos() {
   const router = useRouter();
   const { sesion, elegir } = useSesion();
-  const { comercios, ventas, cajas } = useDatos();
+  const { comercios, ventas, devoluciones, cajas } = useDatos();
   const fecha = hoy();
   const mes = rango("mes");
   const todos = comercios.map((c) => c.id);
@@ -187,8 +189,8 @@ function VistaTodos() {
           {comercios.map((c) => {
             const Icono = ICONO_RUBRO[c.rubro];
             const caja = cajas.find((x) => x.comercioId === c.id && !x.cerrada);
-            const delDia = resumen(ventasEntre(ventas, fecha, fecha, [c.id]));
-            const delMes = resumen(ventasEntre(ventas, mes.desde, mes.hasta, [c.id]));
+            const delDia = resumen(ventasEntre(ventas, fecha, fecha, [c.id], devoluciones));
+            const delMes = resumen(ventasEntre(ventas, mes.desde, mes.hasta, [c.id], devoluciones));
             return (
               // Toda la tarjeta se puede tocar (el botón del título la cubre); los botones de adentro van por encima
               <article key={c.id} className="relative flex min-w-0 flex-col gap-4 rounded-lg border border-borde bg-superficie p-5 transition-colors hover:border-borde-fuerte hover:bg-superficie-suave/40">
@@ -264,12 +266,12 @@ function VistaTodos() {
 function VistaComercio({ comercio }: { comercio: Comercio }) {
   const router = useRouter();
   const { sesion, elegirTodos } = useSesion();
-  const { comercios, ventas, cajas } = useDatos();
+  const { comercios, ventas, devoluciones, cajas } = useDatos();
   const fecha = hoy();
   const mes = rango("mes");
   const kpis = useKpis([comercio.id]);
   const ultimos30 = useUltimos30([comercio.id]);
-  const masVendidos = rankingProductos(ventasEntre(ventas, mes.desde, mes.hasta, [comercio.id])).slice(0, 5);
+  const masVendidos = rankingProductos(ventasEntre(ventas, mes.desde, mes.hasta, [comercio.id], devoluciones)).slice(0, 5);
   const caja = cajas.find((x) => x.comercioId === comercio.id && !x.cerrada);
   const Icono = ICONO_RUBRO[comercio.rubro];
 

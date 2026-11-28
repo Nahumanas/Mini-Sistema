@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
-import type { CambiosProducto, DatosDeInicio, Factura } from "@/lib/api";
+import type { CambiosProducto, DatosDeInicio, Factura, NuevaDevolucion } from "@/lib/api";
 import { crearDatosDemo, DUENO, type BaseDemo } from "@/lib/datos-demo";
 import { sacarDeTandas } from "@/lib/calculos";
 import { ahora, hoy } from "@/lib/fechas";
@@ -8,10 +8,11 @@ import type { MedioDePago } from "@/lib/formato";
 import type { Cuenta } from "@/lib/promos";
 import { ejemploGimnasio } from "@/lib/demo-gimnasio";
 import { turnoEnCurso } from "@/lib/caja";
+import { loQueQuedaDeLaVenta, montoDevolucion } from "@/lib/devoluciones";
 import { validarHorarios } from "@/lib/horarios";
 import { huellaDelPin, validarPinNuevo } from "@/lib/pin";
 import { limpiarNombre, mensajeNombreRepetido, nombreComparable, nombreRepetido } from "@/lib/empleados";
-import type { Comercio, Compra, Gasto, ItemVenta, Permiso, Producto, Promo, Relevo, Retiro, Socio, Turno, Venta } from "@/lib/tipos";
+import type { Comercio, Compra, Devolucion, Gasto, ItemVenta, Permiso, Producto, Promo, Relevo, Retiro, Socio, Turno, Venta } from "@/lib/tipos";
 import { type AccionesGimnasio, accionesGimnasio } from "./acciones-gimnasio";
 import { accionesNube } from "./acciones-nube";
 
@@ -36,6 +37,9 @@ export type Acciones = {
   /** Con factura electrónica: devuelve la nota de crédito que emitió la API (en la demo, nada). */
   anularVenta: (cajaId: number, ventaId: number, hechoPor: string, motivo: string) => Promise<Factura | null | void>;
   recontarEfectivo: (cajaId: number, efectivo: number, hechoPor: string, motivo: string) => Promise<void>;
+  /** Devolución de una venta (solo el jefe): lo devuelto vuelve al stock o se descarta, y la plata sale de la caja de
+   * hoy. Con factura electrónica, la API devuelve también la nota de crédito que salió sola (en la demo, nada). */
+  devolverVenta: (ventaId: number, datos: NuevaDevolucion) => Promise<{ devolucion: Devolucion; notaCredito: Factura | null }>;
   registrarCompra: (comercioId: number, proveedorId: number, items: Compra["items"], cargadaPor: string) => Promise<void>;
   agregarProveedor: (comercioId: number, nombre: string, telefono: string) => Promise<number>;
   cargarGasto: (gasto: Omit<Gasto, "id">) => Promise<void>;
@@ -194,7 +198,8 @@ export const useDatos = create<EstadoDatos>()(
             cajas: s.cajas.map((c) => {
               if (c.comercioId !== comercioId || c.cerrada) return c;
               const efectivo = s.ventas.filter((v) => v.cajaId === c.id && v.medioPago === "efectivo").reduce((t, v) => t + v.total, 0);
-              return { ...c, cerrada: ahora(), efectivoEsperado: c.montoInicial + efectivo, efectivoContado, nota };
+              const devuelto = s.devoluciones.filter((d) => d.cajaId === c.id && d.medioPago === "efectivo").reduce((t, d) => t + d.monto, 0);
+              return { ...c, cerrada: ahora(), efectivoEsperado: c.montoInicial + efectivo - devuelto, efectivoContado, nota };
             }),
           }));
         },
@@ -209,7 +214,7 @@ export const useDatos = create<EstadoDatos>()(
           if (!quien) throw new Error("Elegí quién recibe la caja.");
           if (quien.toLowerCase() === caja.responsable.toLowerCase()) throw new Error(`${caja.responsable} ya está atendiendo: el relevo es para cuando entra otra persona.`);
           if (!(efectivoContado >= 0)) throw new Error("Escribí el efectivo que contaste (puede ser 0).");
-          const actual = turnoEnCurso(caja, s.ventas, s.relevos);
+          const actual = turnoEnCurso(caja, s.ventas, s.relevos, s.devoluciones);
           const relevo: Relevo = {
             id: nuevoId(),
             comercioId,
@@ -222,6 +227,7 @@ export const useDatos = create<EstadoDatos>()(
             diferencia: efectivoContado - actual.esperado,
             nota: nota.trim().slice(0, 200),
             ultimaVentaId: actual.ultimaVentaId,
+            ultimaDevolucionId: actual.ultimaDevolucionId,
             turno,
           };
           set((x) => ({ relevos: [...x.relevos, relevo], cajas: x.cajas.map((c) => (c.id === caja.id ? { ...c, responsable: quien } : c)) }));
@@ -237,13 +243,17 @@ export const useDatos = create<EstadoDatos>()(
           const venta = s.ventas.find((v) => v.id === ventaId && v.cajaId === cajaId);
           if (!venta || venta.anulada) throw new Error("Esa venta no está en la caja o ya se anuló.");
           if (!motivo.trim()) throw new Error("Escribí el motivo: es lo que explica el ajuste más adelante.");
+          // Si ya tuvo devoluciones, se anula lo que queda (lo devuelto ya volvió, o se descartó, con su devolución)
+          const queda = loQueQuedaDeLaVenta(venta, s.devoluciones);
+          if (queda.devueltas.length && queda.plata <= 0 && queda.renglones.every((r) => r.queda === 0)) throw new Error("Esa venta ya se devolvió entera: no queda nada para anular.");
           const cuando = ahora();
           set((x) => ({
             ventas: x.ventas.map((v) => (v.id === ventaId ? { ...v, anulada: cuando } : v)),
-            ajustes: [...x.ajustes, { id: nuevoId(), comercioId: caja.comercioId, cajaId, fecha: cuando, hechoPor, tipo: "anular_venta", ventaId, monto: venta.total, motivo: motivo.trim().slice(0, 200) }],
+            devoluciones: x.devoluciones.map((d) => (d.ventaId === ventaId ? { ...d, ventaAnulada: true } : d)),
+            ajustes: [...x.ajustes, { id: nuevoId(), comercioId: caja.comercioId, cajaId, fecha: cuando, hechoPor, tipo: "anular_venta", ventaId, monto: queda.plata, motivo: motivo.trim().slice(0, 200) }],
           }));
           // Los productos vuelven al stock (las cuotas del gimnasio no son productos: tienen id negativo)
-          for (const i of venta.items) if (i.productoId > 0) moverStock(i.productoId, i.cantidad);
+          for (const r of queda.renglones) if (r.item.productoId > 0 && r.queda > 0) moverStock(r.item.productoId, r.queda);
           // Si era la cuota de un socio: la cuota queda anulada y el socio vuelve a como estaba
           const cuota = s.cuotas.find((c) => c.ventaId === ventaId && !c.anulada);
           if (cuota) {
@@ -256,6 +266,59 @@ export const useDatos = create<EstadoDatos>()(
               set((x) => ({ socios: x.socios.map((so) => (so.id === socio.id ? { ...so, ...cambios } : so)) }));
             }
           }
+        },
+
+        devolverVenta: async (ventaId, datos) => {
+          const s = get();
+          const venta = s.ventas.find((v) => v.id === ventaId);
+          if (!venta) throw new Error("No existe esa venta.");
+          const motivo = datos.motivo.trim().slice(0, 200);
+          if (!motivo) throw new Error("Escribí el motivo: es lo que explica la devolución más adelante.");
+          const caja = s.cajas.find((c) => c.comercioId === venta.comercioId && !c.cerrada);
+          if (!caja) throw new Error("La caja está cerrada. Abrila para hacer la devolución: la plata sale de la caja de hoy.");
+          if (caja.abierta.slice(0, 10) !== hoy()) throw new Error("La caja abierta es de otro día. Cerrala y abrí la de hoy para hacer la devolución.");
+          if (venta.anulada) throw new Error("Esa venta está anulada: no tiene nada para devolver.");
+          const { renglones } = loQueQuedaDeLaVenta(venta, s.devoluciones);
+          const cantidades: Record<number, number> = {};
+          for (const i of datos.items) {
+            const r = renglones[i.renglon];
+            if (!r || r.item.productoId <= 0) throw new Error("Ese renglón no es un producto de esta venta.");
+            if (!(i.cantidad > 0)) throw new Error("La cantidad tiene que ser mayor que 0.");
+            cantidades[i.renglon] = (cantidades[i.renglon] ?? 0) + i.cantidad;
+          }
+          for (const [renglon, cantidad] of Object.entries(cantidades)) {
+            const r = renglones[Number(renglon)];
+            if (cantidad > r.queda) throw new Error(r.queda ? `De ${r.item.nombre} queda${r.queda === 1 ? "" : "n"} ${r.queda} para devolver.` : `${r.item.nombre} ya se devolvió entero.`);
+          }
+          const cuando = ahora();
+          const devolucion: Devolucion = {
+            id: nuevoId(),
+            comercioId: venta.comercioId,
+            ventaId,
+            ventaNumero: venta.numero,
+            ventaAnulada: false,
+            cajaId: caja.id,
+            fecha: cuando,
+            medioPago: datos.medioPago,
+            hechaPor: datos.hechaPor.trim().slice(0, 100) || "Jefe",
+            monto: montoDevolucion(venta, s.devoluciones, cantidades),
+            motivo,
+            notaCreditoId: null,
+            items: datos.items.map((i) => {
+              const item = venta.items[i.renglon];
+              return { renglon: i.renglon, productoId: item.productoId, nombre: item.nombre, categoria: item.categoria, cantidad: i.cantidad, precioUnitario: item.precioUnitario, costoUnitario: item.costoUnitario, destino: i.destino };
+            }),
+          };
+          set((x) => ({ devoluciones: [...x.devoluciones, devolucion] }));
+          for (const i of devolucion.items) {
+            // Lo que vuelve, al stock; lo roto o vencido no vuelve: queda como un retiro, a lo que costó
+            if (i.destino === "stock") moverStock(i.productoId, i.cantidad);
+            else {
+              const retiro: Retiro = { id: nuevoId(), comercioId: venta.comercioId, productoId: i.productoId, nombre: i.nombre, cantidad: i.cantidad, motivo: i.destino === "roto" ? "tirado" : "vencido", fecha: cuando, costo: i.cantidad * (i.costoUnitario ?? 0) };
+              set((x) => ({ retiros: [...x.retiros, retiro] }));
+            }
+          }
+          return { devolucion, notaCredito: null };
         },
 
         recontarEfectivo: async (cajaId, efectivo, hechoPor, motivo) => {
@@ -465,6 +528,7 @@ export const useDatos = create<EstadoDatos>()(
           }
           set({
             ...GIMNASIO_VACIO,
+            devoluciones: [], // si la API todavía no las manda (mientras se publica la versión nueva)
             ...base,
             modo: "nube",
             pinConfigurado: dueno.pinConfigurado,
@@ -487,9 +551,10 @@ export const useDatos = create<EstadoDatos>()(
     // Cuando cambia la forma de lo guardado, se acomoda lo que el navegador ya tenía (no se borra nada):
     // version 2: se sumaron los socios. version 3: todo el gimnasio (planes, clases, reservas, cuotas...).
     // version 4: relevos de turno y ajustes de caja. version 5: horarios y turnos del local, PIN propio.
+    // version 6: devoluciones.
     {
       name: "mantenete-datos",
-      version: 5,
+      version: 6,
       migrate: (guardado, version) => migrar(guardado as Partial<EstadoDatos>, version),
       skipHydration: true,
       storage: almacen,
@@ -560,5 +625,6 @@ function migrar(g: Partial<EstadoDatos>, version: number): EstadoDatos {
     d.comercios = (d.comercios ?? []).map((c) => ({ ...c, horaApertura: c.horaApertura ?? null, horaCierre: c.horaCierre ?? null, turnos: c.turnos ?? [] }));
     d.pin = null;
   }
+  if (version < 6) d.devoluciones = [];
   return d;
 }

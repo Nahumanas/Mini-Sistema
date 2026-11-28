@@ -166,17 +166,24 @@ def cierre(con: Connection, cofre: Cofre, comercio: dict, caja: dict) -> str:
 
 
 def datos_cierre(con: Connection, cofre: Cofre, comercio: dict, caja: dict) -> dict:
-    """El arqueo y el resumen del día: lo vendido en esta caja, por medio de pago, lo más vendido
-    y lo que salió hoy (compras y gastos), igual que "Lo que salió hoy" del Panel del día.
+    """El arqueo y el resumen del día: lo vendido en esta caja (menos lo devuelto en ella), por medio de pago, lo más
+    vendido y lo que salió hoy (compras y gastos), igual que "Lo que salió hoy" del Panel del día.
     Con estos datos se escribe el mensaje de Telegram (texto_cierre) y el mail (mail_cierre)."""
     cid = comercio["id"]
     ventas = cofre.abrir_todas("ventas", con.execute(
         "select id, comercio_id, medio_pago, sobre from public.ventas where caja_id = %s and anulada is null", (caja["id"],)
     ).fetchall())
-    cobrado = sum((v["total"] for v in ventas), Decimal(0))
+    # Las devoluciones que se hicieron en esta caja (de ventas de hoy o de otro día) restan de lo vendido hoy
+    devueltas = cofre.abrir_todas("devoluciones", con.execute(
+        "select id, comercio_id, medio_pago, sobre from public.devoluciones where caja_id = %s", (caja["id"],)
+    ).fetchall())
+    devuelto = sum((d["monto"] for d in devueltas), Decimal(0))
+    cobrado = sum((v["total"] for v in ventas), Decimal(0)) - devuelto
     por_medio: dict[str, Decimal] = defaultdict(Decimal)
     for v in ventas:
         por_medio[v["medio_pago"]] += v["total"]
+    for d in devueltas:
+        por_medio[d["medio_pago"]] -= d["monto"]
 
     mas_vendidos: Counter[str] = Counter()
     if ventas:
@@ -184,6 +191,13 @@ def datos_cierre(con: Connection, cofre: Cofre, comercio: dict, caja: dict) -> d
             "select comercio_id, cantidad, sobre from public.ventas_detalle where venta_id = any(%s)", ([v["id"] for v in ventas],)
         ).fetchall()):
             mas_vendidos[d["nombre"]] += d["cantidad"]
+    if devueltas:
+        for i in cofre.abrir_todas("devoluciones_items", con.execute(
+            "select comercio_id, cantidad, sobre from public.devoluciones_items where devolucion_id = any(%s)",
+            ([d["id"] for d in devueltas],)
+        ).fetchall()):
+            mas_vendidos[i["nombre"]] -= i["cantidad"]
+        mas_vendidos = Counter({k: v for k, v in mas_vendidos.items() if v > 0})
 
     hoy = "(now() at time zone 'America/Argentina/Buenos_Aires')::date"
     compras = sum((c["total"] for c in cofre.abrir_todas("compras", con.execute(
@@ -201,8 +215,8 @@ def datos_cierre(con: Connection, cofre: Cofre, comercio: dict, caja: dict) -> d
         "comercio": comercio["nombre"], "responsable": caja["responsable"], "nota": caja.get("nota") or "",
         "abierta": caja.get("abierta"), "cerrada": caja.get("cerrada"),
         "esperado": caja["efectivo_esperado"], "contado": caja["efectivo_contado"],
-        "cobrado": cobrado, "ventas": len(ventas),
-        "por_medio": sorted(por_medio.items(), key=lambda x: -x[1]),
+        "cobrado": cobrado, "ventas": len(ventas), "devuelto": devuelto, "devoluciones": len(devueltas),
+        "por_medio": sorted(((m, t) for m, t in por_medio.items() if t != 0), key=lambda x: -x[1]),
         "mas_vendidos": mas_vendidos.most_common(3), "compras": compras, "gastos": gastos,
         "facturas": dict(facturas) if con_facturas else None,
     }
@@ -248,6 +262,9 @@ def texto_cierre(d: dict) -> str:
         lineas.append(f"Nota: {texto(d['nota'])}")
     n = d["ventas"]
     lineas += ["", "<b>Resumen</b>", f"Vendido: <b>{plata(d['cobrado'])}</b> en {n} venta{'s' if n != 1 else ''}"]
+    if d.get("devoluciones"):
+        k = d["devoluciones"]
+        lineas.append(f"  (ya restadas {k} devolucion{'es' if k != 1 else ''} por {plata(d['devuelto'])})")
     lineas += [f"  · {MEDIOS.get(m, m)}: {plata(t)}" for m, t in d["por_medio"]]
     if d["mas_vendidos"]:
         top = ", ".join(f"{texto(nombre)} ({cantidad(c)})" for nombre, c in d["mas_vendidos"])
@@ -502,6 +519,10 @@ def mail_cierre(d: dict) -> tuple[str, str, str]:
              + _celda(f"<b>{plata(d['cobrado'])}</b>", True, True) + "</tr>"]
     filas += ["<tr>" + _celda(MEDIOS.get(medio, medio), estilo=f"padding-left:28px;color:{_TENUE}")
               + _celda(plata(t), True, estilo=f"color:{_TENUE}") + "</tr>" for medio, t in d["por_medio"]]
+    if d.get("devoluciones"):
+        k = d["devoluciones"]
+        filas.append("<tr>" + _celda(f"Ya restadas: {k} devolucion{'es' if k != 1 else ''}", estilo=f"padding-left:28px;color:{_TENUE}")
+                     + _celda(f"- {plata(d['devuelto'])}", True, estilo=f"color:{_TENUE}") + "</tr>")
     if d["compras"] or d["gastos"]:
         filas += [
             "<tr>" + _celda("Compras de hoy") + _celda(f"- {plata(d['compras'])}", True) + "</tr>",

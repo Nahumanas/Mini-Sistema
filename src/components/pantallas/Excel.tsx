@@ -15,7 +15,7 @@ import { Boton, Encabezado } from "../ui/base";
 // Pasar datos de y hacia Excel: bajar productos, ventas y gastos; subir una lista de productos.
 export function Excel() {
   const comercio = useComercioActivo();
-  const { productos, ventas, gastos } = useDatos();
+  const { productos, ventas, devoluciones, gastos } = useDatos();
 
   const suyos = productos.filter((p) => p.comercioId === comercio.id);
   const mes = rango("mes");
@@ -29,12 +29,12 @@ export function Excel() {
     },
     {
       titulo: "Ventas del mes",
-      detalle: "Una fila por producto vendido",
+      detalle: "Una fila por producto vendido (las devoluciones, en negativo)",
       bajar: () =>
         descargarCsv(archivo(`ventas ${mes.desde.slice(0, 7)}`), [
           ["fecha", "hora", "ticket", "producto", "cantidad", "precio", "medio de pago", "vendió"],
-          ...ventasEntre(ventas, mes.desde, mes.hasta, [comercio.id]).flatMap((v) =>
-            v.items.map((i) => [v.fecha.slice(0, 10), hora(v.fecha), v.numero, i.nombre, i.cantidad, i.precioUnitario, MEDIOS_DE_PAGO[v.medioPago], v.vendidoPor]),
+          ...ventasEntre(ventas, mes.desde, mes.hasta, [comercio.id], devoluciones).flatMap((v) =>
+            v.items.map((i) => [v.fecha.slice(0, 10), hora(v.fecha), v.devolucion ? `${v.numero} (devolución)` : v.numero, i.nombre, i.cantidad, i.precioUnitario, MEDIOS_DE_PAGO[v.medioPago], v.vendidoPor]),
           ),
         ]),
     },

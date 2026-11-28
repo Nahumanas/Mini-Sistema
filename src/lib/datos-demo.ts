@@ -10,6 +10,7 @@ import type {
   Comercio,
   Compra,
   Cuota,
+  Devolucion,
   Disciplina,
   Empleado,
   Gasto,
@@ -40,6 +41,7 @@ export type BaseDemo = {
   relevos: Relevo[];
   ajustes: AjusteCaja[];
   ventas: Venta[];
+  devoluciones: Devolucion[];
   proveedores: Proveedor[];
   compras: Compra[];
   gastos: Gasto[];
@@ -324,7 +326,7 @@ export function crearDatosDemo(): BaseDemo {
   const numeracion: Record<number, number> = {};
   for (const v of ventas) v.numero = numeracion[v.comercioId] = (numeracion[v.comercioId] ?? 0) + 1;
 
-  return { comercios: COMERCIOS, productos, cajas, relevos, ajustes: [], ventas, proveedores, compras, gastos, lotes, retiros: [], promos, empleados,
+  return { comercios: COMERCIOS, productos, cajas, relevos, ajustes: [], ventas, devoluciones: [], proveedores, compras, gastos, lotes, retiros: [], promos, empleados,
     disciplinas: gimnasio.disciplinas, planes: gimnasio.planes, clases: gimnasio.clases, reglasGimnasio: gimnasio.reglasGimnasio,
     socios: gimnasio.socios, reservas: gimnasio.reservas, cuotas: gimnasio.cuotas, asistencias: gimnasio.asistencias };
 }

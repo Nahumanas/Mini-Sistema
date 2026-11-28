@@ -28,6 +28,7 @@ export const ACCIONES_EN_LA_NUBE = [
   "cerrarCaja",
   "registrarRelevo",
   "anularVenta",
+  "devolverVenta",
   "recontarEfectivo",
   "registrarCompra",
   "agregarProveedor",
@@ -221,11 +222,20 @@ export function accionesNube(set: Set, get: Get): AccionesNube {
       guardarProductos(r.productos);
       set((s) => ({
         ventas: conCambio(s.ventas, r.venta),
+        devoluciones: s.devoluciones.map((d) => (d.ventaId === ventaId ? { ...d, ventaAnulada: true } : d)),
         ajustes: [...s.ajustes, r.ajuste],
         cuotas: r.cuota ? s.cuotas.map((c) => (c.id === r.cuota?.id ? { ...c, anulada: r.cuota.anulada } : c)) : s.cuotas,
         socios: r.socio ? conCambio(s.socios, r.socio) : s.socios,
       }));
       return r.notaCredito;
+    },
+
+    devolverVenta: async (ventaId, datos) => {
+      if (!datos.motivo.trim()) throw new Error("Escribí el motivo: es lo que explica la devolución más adelante.");
+      const r = await api.devolverVenta(ventaId, { ...datos, motivo: datos.motivo.trim().slice(0, 200) });
+      guardarProductos(r.productos);
+      set((s) => ({ devoluciones: conCambio(s.devoluciones, r.devolucion), retiros: [...s.retiros, ...r.retiros] }));
+      return { devolucion: r.devolucion, notaCredito: r.notaCredito };
     },
 
     recontarEfectivo: async (cajaId, efectivo, hechoPor, motivo) => {

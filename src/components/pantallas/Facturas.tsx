@@ -421,7 +421,7 @@ function NotaParcial({ factura, facturas, alCerrar, alListo }: { factura: Factur
   return (
     <Dialogo
       titulo={`Nota de crédito de la ${numeroFactura(factura)}`}
-      descripcion={<>Elegí lo que devolvió el cliente. Sale una nota de crédito C a ARCA por esa parte (con el mismo descuento que tuvo la venta). Queda por devolver {plataConCentavos(plata)}. <b className="text-texto">No cambia la caja ni el stock.</b></>}
+      descripcion={<>Elegí lo que devolvió el cliente. Sale una nota de crédito C a ARCA por esa parte (con el mismo descuento que tuvo la venta). Queda por devolver {plataConCentavos(plata)}. <b className="text-texto">No cambia la caja ni el stock.</b> Si el cliente trajo la mercadería y le devolvés la plata, usá Devolución en la Caja: hace todo junto (stock, caja y esta nota).</>}
       alCerrar={alCerrar}
       pie={
         <>

@@ -23,6 +23,7 @@ from ..llaves import llave_requerida
 from ..permisos import es_jefe
 from ..sobres import Cofre, por_nombre
 from .comun import LEER_CLAVES
+from . import devoluciones
 from .compras import armar_items as compras_armar_items
 from .facturas import _abrir_items, _publica
 from .ventas import _DETALLE, armar_items
@@ -67,6 +68,9 @@ def _consultas(desde: date, hasta: date, actuales: bool) -> dict[str, str]:
         "ajustes": f"select * from public.ajustes_caja where {en} and {del_mes('fecha')} order by fecha, id",
         "ventas": f"select * from public.ventas where {ventas} order by fecha, id",
         "ventas_detalle": _DETALLE.format(f"in (select id from public.ventas where {ventas})"),
+        # Las devoluciones del mes en que se hicieron (puede ser de una venta de otro mes)
+        "devoluciones": devoluciones.LEER.format(f"dv.{en} and {del_mes('dv.fecha')}"),
+        "devoluciones_items": devoluciones.LEER_ITEMS.format(f"dv.{en} and {del_mes('dv.fecha')}"),
         "compras": f"select * from public.compras where {compras} order by fecha, id",
         "compras_detalle": f"""select comercio_id, compra_id, producto_id, cantidad, sobre from public.compras_detalle
                                where compra_id in (select id from public.compras where {compras}) order by id""",
@@ -98,7 +102,7 @@ def _consultas(desde: date, hasta: date, actuales: bool) -> dict[str, str]:
 @router.get("/exportar/{mes}")
 def exportar(mes: str = Path(pattern=r"^\d{4}-\d{2}$"), actuales: bool = Query(False),
              usuario: Usuario = Depends(usuario_actual), llave: Llave = Depends(llave_requerida)):
-    """Lo de UN mes de todos los comercios del jefe (ventas con lo vendido, cajas, relevos, ajustes, compras, gastos,
+    """Lo de UN mes de todos los comercios del jefe (ventas con lo vendido, devoluciones, cajas, relevos, ajustes, compras, gastos,
     retiros, cuotas, reservas, facturas y notas de crédito). Con actuales=true, además lo que no tiene fecha."""
     if not es_jefe(llave):
         raise HTTPException(403, SOLO_EL_JEFE)
@@ -122,6 +126,7 @@ def exportar(mes: str = Path(pattern=r"^\d{4}-\d{2}$"), actuales: bool = Query(F
         "relevos": camel(abiertas("relevos")),
         "ajustes": camel(abiertas("ajustes_caja", "ajustes")),
         "ventas": armar_items(cofre, abiertas("ventas"), leidas["ventas_detalle"]),
+        "devoluciones": devoluciones.armar(cofre, leidas["devoluciones"], leidas["devoluciones_items"]),
         "compras": compras_armar_items(cofre, abiertas("compras"), leidas["compras_detalle"]),
         "gastos": camel(abiertas("gastos")),
         "retiros": camel(abiertas("retiros")),

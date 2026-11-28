@@ -1,29 +1,39 @@
 import { MEDIOS_DE_PAGO, type MedioDePago } from "./formato";
+import { comoVentas } from "./devoluciones";
 import { hoy, sumarDias } from "./fechas";
-import type { Compra, Gasto, Lote, Producto, Proveedor, Retiro, Venta } from "./tipos";
+import type { Compra, Devolucion, Gasto, Lote, Producto, Proveedor, Retiro, Venta } from "./tipos";
 
 // Las cuentas de los reportes (como reportes.py de Streamlit), separadas de las pantallas.
 // Reciben listas y devuelven números: así se pueden probar solas y reusar en Inicio, Panel y Reportes.
 
-/** Las ventas de uno o varios comercios entre dos fechas (incluidas). Las anuladas no cuentan. */
-export function ventasEntre(ventas: Venta[], desde: string, hasta: string, comercioIds?: number[]) {
-  return ventas.filter((v) => {
+/**
+ * Las ventas de uno o varios comercios entre dos fechas (incluidas). Las anuladas no cuentan.
+ * Con devoluciones, suma también las de esas fechas como ventas en negativo (el día que se devolvió): así lo cobrado,
+ * lo más vendido y la ganancia restan lo devuelto. Ver lib/devoluciones.ts.
+ */
+export function ventasEntre(ventas: Venta[], desde: string, hasta: string, comercioIds?: number[], devoluciones: Devolucion[] = []) {
+  return [...ventas, ...comoVentas(devoluciones)].filter((v) => {
     if (v.anulada) return false;
     const dia = v.fecha.slice(0, 10);
     return dia >= desde && dia <= hasta && (!comercioIds || comercioIds.includes(v.comercioId));
   });
 }
 
+/** Las ventas de verdad (sin las devoluciones puestas como ventas en negativo). */
+const deVerdad = (ventas: Venta[]) => ventas.filter((v) => !v.devolucion);
+
 export function resumen(ventas: Venta[]) {
   const total = ventas.reduce((s, v) => s + v.total, 0);
   const costo = ventas.reduce((s, v) => s + v.items.reduce((t, i) => t + i.cantidad * (i.costoUnitario ?? 0), 0), 0);
   const unidades = ventas.reduce((s, v) => s + v.items.reduce((t, i) => t + i.cantidad, 0), 0);
+  const cantidad = deVerdad(ventas).length;
   return {
     total,
-    cantidad: ventas.length,
+    cantidad,
     unidades,
     ganancia: total - costo, // ganancia bruta: lo cobrado menos lo que costó la mercadería
-    ticketPromedio: ventas.length ? total / ventas.length : 0,
+    ticketPromedio: cantidad ? total / cantidad : 0,
+    devuelto: ventas.filter((v) => v.devolucion).reduce((s, v) => s - v.total, 0), // lo que se devolvió (ya restado del total; en positivo)
   };
 }
 
@@ -40,7 +50,7 @@ export function porDia(ventas: Venta[], desde: string, hasta: string) {
     const i = indice.get(v.fecha.slice(0, 10));
     if (i === undefined) continue;
     dias[i].total += v.total;
-    dias[i].cantidad += 1;
+    if (!v.devolucion) dias[i].cantidad += 1;
   }
   return dias;
 }

@@ -1,7 +1,7 @@
 import { cambio, conStockBajo, porDia, porMedio, rankingProductos, resumen, ventasEntre } from "./calculos";
 import { ddmm, diasEntre, hoy, nombreMes, sumarDias } from "./fechas";
 import { resumenSocios, reglasDe } from "./gimnasio";
-import type { Comercio, Compra, Cuota, Gasto, Plan, Producto, ReglasGimnasio, Retiro, Socio, Venta } from "./tipos";
+import type { Comercio, Compra, Cuota, Devolucion, Gasto, Plan, Producto, ReglasGimnasio, Retiro, Socio, Venta } from "./tipos";
 
 // Todo lo que muestra la pantalla de Reportes y lo que va al Excel (como reportes.py de Streamlit):
 // se calcula una sola vez acá, así la pantalla y el Excel siempre dicen lo mismo.
@@ -86,6 +86,7 @@ export function semanasConDatos(ventas: Venta[], ids: number[], h = hoy()) {
 export type BaseReporte = {
   comercios: Comercio[];
   ventas: Venta[];
+  devoluciones?: Devolucion[]; // restan el día que se hicieron (ver lib/devoluciones.ts)
   gastos: Gasto[];
   retiros: Retiro[];
   compras: Compra[];
@@ -113,8 +114,8 @@ function agrupar<T>(lista: T[], clave: (x: T) => string, monto: (x: T) => number
 
 export function datosDelReporte(base: BaseReporte, ids: number[], r: Rango) {
   const deEstos = <T extends { comercioId: number }>(lista: T[]) => lista.filter((x) => ids.includes(x.comercioId));
-  const delPeriodo = ventasEntre(base.ventas, r.desde, r.hasta, ids);
-  const delAnterior = ventasEntre(base.ventas, r.antesDesde, r.antesHasta, ids);
+  const delPeriodo = ventasEntre(base.ventas, r.desde, r.hasta, ids, base.devoluciones);
+  const delAnterior = ventasEntre(base.ventas, r.antesDesde, r.antesHasta, ids, base.devoluciones);
   const actual = resumen(delPeriodo);
   const antes = resumen(delAnterior);
 
@@ -138,13 +139,15 @@ export function datosDelReporte(base: BaseReporte, ids: number[], r: Rango) {
     return { ...p, comprar: Math.max(p.stockMinimo * 2 - p.stock, Math.ceil(porDiaVendido * 14) - p.stock, 1) };
   });
 
-  // Las promos: cuánto no se cobró por cada una (las ventas guardan qué promo descontó cuánto)
-  const conPromo = delPeriodo.filter((v) => v.descuento > 0);
+  // Las promos: cuánto no se cobró por cada una (las ventas guardan qué promo descontó cuánto).
+  // Solo con las ventas de verdad: así lo descontado da igual a la suma de cada promo.
+  const reales = delPeriodo.filter((v) => !v.devolucion);
+  const conPromo = reales.filter((v) => v.descuento > 0);
   const promos = {
-    descontado: sumar(delPeriodo, (v) => v.descuento),
-    descontadoAntes: sumar(delAnterior, (v) => v.descuento),
+    descontado: sumar(reales, (v) => v.descuento),
+    descontadoAntes: sumar(delAnterior.filter((v) => !v.devolucion), (v) => v.descuento),
     ventas: conPromo.length,
-    sinPromos: sumar(delPeriodo, (v) => v.subtotal),
+    sinPromos: sumar(reales, (v) => v.subtotal),
     porPromo: agrupar(
       conPromo.flatMap((v) => v.promos ?? [{ nombre: "Promo", monto: v.descuento }]),
       (p) => p.nombre,
