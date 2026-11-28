@@ -6,6 +6,7 @@ import { api, type Factura } from "@/lib/api";
 import { numeroFactura } from "@/lib/factura";
 import { descargarFacturaPdf } from "@/lib/factura-pdf";
 import type { Venta } from "@/lib/tipos";
+import { anotarEstadoFactura } from "@/store/datos";
 import { useInterfaz } from "@/store/interfaz";
 
 // La factura de ARCA de la última venta cobrada (cuando el comercio factura cada venta al cobrar, etapa 2).
@@ -40,7 +41,7 @@ export function FacturaDeLaVenta({ comercioId, comercio, factura }: Props) {
         const f = await api.factura(factura.id);
         if (!vigente) return;
         setActual(f);
-        if (f.estado === "autorizada" || f.estado === "rechazada") return;
+        if (f.estado === "autorizada" || f.estado === "rechazada") return anotarEstadoFactura(f.id, f.estado); // así la Devolución la ve
       } catch {
         // sin internet o el servidor ocupado: se vuelve a mirar en la próxima
       }

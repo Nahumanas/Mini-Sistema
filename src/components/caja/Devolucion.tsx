@@ -1,14 +1,15 @@
 "use client";
 
-import { useState } from "react";
-import { ArrowLeft, Undo2 } from "lucide-react";
+import { useEffect, useState } from "react";
+import { ArrowLeft, RefreshCw, Undo2 } from "lucide-react";
+import { api } from "@/lib/api";
 import { estadoDevolucion, loQueQuedaDeLaVenta, montoDevolucion } from "@/lib/devoluciones";
 import { numeroFactura } from "@/lib/factura";
 import { ddmm, hora, hoy } from "@/lib/fechas";
 import { MEDIOS_DE_PAGO, type MedioDePago, medioEnFrase, pesos } from "@/lib/formato";
 import type { DestinoDevuelto, Devolucion as DevolucionHecha, Venta } from "@/lib/tipos";
 import { useSesion } from "@/store/comercio";
-import { useDatos } from "@/store/datos";
+import { anotarEstadoFactura, useDatos } from "@/store/datos";
 import { useInterfaz } from "@/store/interfaz";
 import { useSinInternet } from "@/store/nube";
 import { Boton, Campo, Chip, claseInput } from "../ui/base";
@@ -114,6 +115,47 @@ function ElegirVenta({ lista, devoluciones, alElegir, alCerrar }: { lista: Venta
   );
 }
 
+const SIN_RESPUESTA = new Set(["pendiente", "enviando"]);
+
+/**
+ * Cómo está la factura de la venta, preguntado de nuevo al servidor si el navegador la tenía sin respuesta de ARCA
+ * (la Caja deja de mirar al minuto, y una venta de antes trae el estado de cuando se cargó). Si no se puede preguntar,
+ * queda lo que se sabía: la que decide es la API.
+ */
+function useFacturaAlDia(factura: Venta["factura"]) {
+  const [estado, setEstado] = useState(factura?.estado);
+  const [mirando, setMirando] = useState(Boolean(factura && SIN_RESPUESTA.has(factura.estado)));
+  const id = factura?.id;
+  const sinRespuestaAlAbrir = Boolean(factura && SIN_RESPUESTA.has(factura.estado));
+  /** Pregunta al servidor; los cambios de estado van recién con la respuesta (nunca de una dentro del efecto). */
+  const preguntar = (facturaId: number, sigue: () => boolean) =>
+    api.factura(facturaId).then(
+      (f) => {
+        if (!sigue()) return;
+        setEstado(f.estado);
+        anotarEstadoFactura(f.id, f.estado);
+        setMirando(false);
+      },
+      () => sigue() && setMirando(false), // sin internet o el servidor ocupado: queda lo que se sabía
+    );
+  useEffect(() => {
+    if (id == null || !sinRespuestaAlAbrir) return;
+    let vigente = true;
+    void preguntar(id, () => vigente);
+    return () => {
+      vigente = false;
+    };
+    // solo al abrir la venta: después se vuelve a mirar con el botón
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id]);
+  function mirar() {
+    if (id == null) return;
+    setMirando(true);
+    void preguntar(id, () => true);
+  }
+  return { estado, mirando, mirar };
+}
+
 function FormularioDevolucion({ venta, alVolver, alCerrar }: { venta: Venta; alVolver: () => void; alCerrar: () => void }) {
   const { devoluciones, cajas, devolverVenta } = useDatos();
   const quien = useSesion((s) => s.sesion?.nombre ?? "");
@@ -124,6 +166,7 @@ function FormularioDevolucion({ venta, alVolver, alCerrar }: { venta: Venta; alV
   const [motivo, setMotivo] = useState("");
   const [error, setError] = useState("");
   const [enviando, setEnviando] = useState(false);
+  const factura = useFacturaAlDia(venta.factura);
 
   const queda = loQueQuedaDeLaVenta(venta, devoluciones);
   const renglones = queda.renglones.filter((r) => r.item.productoId > 0);
@@ -138,12 +181,12 @@ function FormularioDevolucion({ venta, alVolver, alCerrar }: { venta: Venta; alV
 
   // Lo que la API frena igual, avisado antes de que el jefe llene todo
   const caja = cajas.find((c) => c.comercioId === venta.comercioId && !c.cerrada);
-  const sinRespuesta = venta.factura?.estado === "pendiente" || venta.factura?.estado === "enviando";
+  const sinRespuesta = Boolean(factura.estado && SIN_RESPUESTA.has(factura.estado));
   const freno = !caja
     ? "La caja está cerrada. Abrila para hacer la devolución: la plata sale de la caja de hoy."
     : caja.abierta.slice(0, 10) !== hoy()
       ? `La caja abierta es del ${ddmm(caja.abierta)}. Cerrala y abrí la de hoy para hacer la devolución (se cuenta el día que se devuelve).`
-      : sinRespuesta
+      : sinRespuesta && !factura.mirando
         ? "La factura de esta venta todavía no tiene respuesta de ARCA. Esperá a que salga (o reintentala desde Facturas) y después hacé la devolución."
         : null;
 
@@ -154,7 +197,7 @@ function FormularioDevolucion({ venta, alVolver, alCerrar }: { venta: Venta; alV
 
   async function confirmar(e?: React.FormEvent) {
     e?.preventDefault();
-    if (enviando || freno) return;
+    if (enviando || freno || factura.mirando) return;
     setError("");
     if (!Object.keys(elegidas).length) return setError("Escribí cuánto devuelve de cada producto.");
     if (pasada) return setError(pasada.queda ? `De ${pasada.item.nombre} quedan ${pasada.queda} para devolver.` : `${pasada.item.nombre} ya se devolvió entero.`);
@@ -191,14 +234,25 @@ function FormularioDevolucion({ venta, alVolver, alCerrar }: { venta: Venta; alV
           <Boton onClick={alVolver} icono={ArrowLeft} className="mr-auto">
             Otra venta
           </Boton>
-          <Boton variante="primario" icono={Undo2} data-principal onClick={() => confirmar()} disabled={enviando || Boolean(freno) || monto <= 0 || !motivo.trim()}>
+          <Boton variante="primario" icono={Undo2} data-principal onClick={() => confirmar()} disabled={enviando || Boolean(freno) || factura.mirando || monto <= 0 || !motivo.trim()}>
             {enviando ? "Guardando…" : monto > 0 ? `Devolver ${pesos(monto)}` : "Devolver"}
           </Boton>
         </>
       }
     >
       <form onSubmit={confirmar} className="flex flex-col gap-4">
-        {freno && <p className="rounded-md border border-amber-400/50 bg-amber-400/10 p-3 text-[15px]">{freno}</p>}
+        {factura.mirando && sinRespuesta && <p className="text-sm text-texto-suave">Revisando cómo está la factura con ARCA…</p>}
+        {freno && (
+          <div className="flex flex-col gap-2 rounded-md border border-amber-400/50 bg-amber-400/10 p-3 text-[15px]">
+            <p>{freno}</p>
+            {sinRespuesta && (
+              <button type="button" onClick={factura.mirar} className="inline-flex w-fit items-center gap-1.5 text-sm font-medium text-primary hover:underline">
+                <RefreshCw className="size-3.5" />
+                Volver a mirar
+              </button>
+            )}
+          </div>
+        )}
 
         <div className="flex flex-col gap-3">
           <div className="flex items-center justify-between gap-3">
@@ -271,7 +325,7 @@ function FormularioDevolucion({ venta, alVolver, alCerrar }: { venta: Venta; alV
           <span className="text-texto-suave">Le devolvés</span>
           <span className="text-xl font-semibold">{pesos(monto)}</span>
         </div>
-        {venta.factura?.estado === "autorizada" && monto > 0 && <p className="-mt-2 text-sm text-texto-suave">La venta tiene factura: sale sola la nota de crédito por lo devuelto.</p>}
+        {factura.estado === "autorizada" && monto > 0 && <p className="-mt-2 text-sm text-texto-suave">La venta tiene factura: sale sola la nota de crédito por lo devuelto.</p>}
         {venta.descuento > 0 && monto > 0 && <p className="-mt-2 text-sm text-texto-suave">Con el mismo descuento que tuvo la venta.</p>}
         {error && <p className="text-sm text-peligro">{error}</p>}
       </form>
