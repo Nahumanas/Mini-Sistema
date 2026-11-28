@@ -129,7 +129,7 @@ export function Reportes() {
       ) : (
         <>
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <Kpi titulo="Vendido" valor={pesos(d.actual.total)} cambio={d.cambios.total} detalle={`${d.actual.cantidad} ventas`} />
+            <Kpi titulo="Vendido" valor={pesos(d.actual.total)} cambio={d.cambios.total} detalle={d.actual.devuelto ? `${d.actual.cantidad} ventas · ya restados ${pesos(d.actual.devuelto)} devueltos` : `${d.actual.cantidad} ventas`} />
             <Kpi titulo="Ganancia bruta" valor={pesos(d.actual.ganancia)} cambio={d.cambios.ganancia} detalle="ventas − costo" />
             <Kpi titulo="Gastos y pérdidas" valor={pesos(d.gastado + d.perdido)} detalle={d.perdido ? `incluye ${pesos(d.perdido)} tirado` : "alquiler, sueldos, luz…"} />
             <Kpi titulo="Ganancia neta" valor={pesos(d.neta)} cambio={d.netaAntes > 0 ? cambio(d.neta, d.netaAntes) : null} detalle={d.neta >= 0 ? "lo que te queda" : "en este período diste pérdida"} />

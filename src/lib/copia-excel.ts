@@ -56,7 +56,7 @@ export async function armarCopiaExcel(copia: Copia, meses: string[], alcance: st
   hoja.getCell("A2").font = { italic: true, color: { argb: GRIS } };
 
   const filas: [string, number, string][] = [
-    ["Ventas cobradas", r.ventas, `${r.cantidadVentas} ventas${r.anuladas ? ` (sin contar ${r.anuladas} anulada${r.anuladas === 1 ? "" : "s"})` : ""}`],
+    ["Ventas cobradas", r.ventas, `${r.cantidadVentas} ventas${r.anuladas ? ` (sin contar ${r.anuladas} anulada${r.anuladas === 1 ? "" : "s"})` : ""}${r.devoluciones ? `, ya restadas ${r.devoluciones} devolucion${r.devoluciones === 1 ? "" : "es"} por $ ${r.devuelto.toLocaleString("es-AR")} (hoja Devoluciones)` : ""}`],
     ["Descuentos dados", r.descuentos, "Ya están restados de las ventas"],
     ["Costo de lo vendido", r.costoVendido, "Lo que te costó cada cosa cuando la vendiste"],
     ["Resultado bruto", r.bruto, "Ventas − costo de lo vendido"],

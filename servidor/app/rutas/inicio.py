@@ -7,6 +7,7 @@ from ..formato import a_camel
 from ..llaves import CUENTA, SIN_CUENTA, crear_clave_comercio, llave_opcional
 from ..permisos import permisos_de
 from ..sobres import Cofre, por_nombre
+from . import devoluciones
 from .compras import armar_items as compras_armar_items
 from .ventas import _DETALLE, armar_items
 
@@ -19,8 +20,8 @@ DIAS = 62
 _DESDE = f"((now() at time zone 'America/Argentina/Buenos_Aires')::date - {DIAS})"
 
 # Lo que viene cifrado: sin la llave (antes de poner el PIN o el código) estas listas van vacías.
-CIFRADAS = ("productos", "cajas", "relevos", "ventas", "promos", "ajustes", "proveedores", "compras", "gastos", "lotes",
-            "retiros", "disciplinas", "planes", "clases", "reglasGimnasio", "socios", "reservas", "cuotas", "asistencias")
+CIFRADAS = ("productos", "cajas", "relevos", "ventas", "devoluciones", "promos", "ajustes", "proveedores", "compras", "gastos",
+            "lotes", "retiros", "disciplinas", "planes", "clases", "reglasGimnasio", "socios", "reservas", "cuotas", "asistencias")
 
 
 @router.get("/inicio")
@@ -96,6 +97,7 @@ def _recortar_para_el_empleado(datos: dict, llave: Llave, comercios: list[dict],
             # para el arqueo); no el historial de los últimos dos meses
             abiertas = {c["id"] for c in datos["cajas"] if c["cerrada"] is None}
             datos["ventas"] = [v for v in datos["ventas"] if v["cajaId"] in abiertas]
+            datos["devoluciones"] = [d for d in datos["devoluciones"] if d["cajaId"] in abiertas]
 
 
 def _crear_claves_que_faltan(usuario: Usuario, llave: Llave, ids: list[int]) -> list[dict]:
@@ -121,6 +123,9 @@ def _consultas(llave: Llave) -> dict[str, tuple[str, None]]:
     ventas = f"""{en} and ((fecha at time zone 'America/Argentina/Buenos_Aires')::date >= {_DESDE}
                  or caja_id in (select id from public.cajas where {en} and cerrada is null))"""
     compras = f"{en} and (fecha at time zone 'America/Argentina/Buenos_Aires')::date >= {_DESDE}"
+    # Las devoluciones, igual que las ventas: las de los últimos dos meses y las de la caja abierta
+    devueltas = f"""dv.{en} and ((dv.fecha at time zone 'America/Argentina/Buenos_Aires')::date >= {_DESDE}
+                    or dv.caja_id in (select id from public.cajas where {en} and cerrada is null))"""
     consultas = {
         "claves": "select comercio_id, clave_dueno from public.claves_comercio",
         "productos": f"select * from public.productos where {en}",
@@ -128,6 +133,8 @@ def _consultas(llave: Llave) -> dict[str, tuple[str, None]]:
         "relevos": f"select * from public.relevos where {en} and caja_id in {ids_cajas} order by fecha, id",
         "ventas": f"select * from public.ventas where {ventas} order by fecha, id",
         "ventas_detalle": _DETALLE.format(f"in (select id from public.ventas where {ventas})"),
+        "devoluciones": devoluciones.LEER.format(devueltas),
+        "devoluciones_items": devoluciones.LEER_ITEMS.format(devueltas),
         "promos": f"select * from public.promos where {en} order by id",
         "ajustes": f"select * from public.ajustes_caja where {en} and caja_id in {ids_cajas} order by fecha, id",
         "proveedores": f"select * from public.proveedores where {en}",
@@ -169,6 +176,7 @@ def _abrir(cofre: Cofre, f: dict[str, list[dict]]) -> dict:
         "cajas": camel(abiertas("cajas")),
         "relevos": camel(abiertas("relevos")),
         "ventas": armar_items(cofre, abiertas("ventas"), f["ventas_detalle"]),
+        "devoluciones": devoluciones.armar(cofre, f["devoluciones"], f["devoluciones_items"]),
         "promos": camel(abiertas("promos")),
         "ajustes": camel(abiertas("ajustes_caja", "ajustes")),
         "proveedores": camel(por_nombre(abiertas("proveedores"))),

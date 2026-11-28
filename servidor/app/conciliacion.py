@@ -11,7 +11,10 @@ venir como números y fechas (de la API) o como texto (del respaldo): se normali
 Qué se controla:
   1. Ventas:  total = subtotal - descuento,  y  subtotal = suma de (cantidad x precio) de su detalle.
   2. Stock:   stock de hoy = stock inicial + cambios a mano, por Importar o por tandas (del historial de cambios)
-                             + compras - ventas que no se anularon - retiros (tirado, regalado, vencido).
+                             + compras - ventas que no se anularon + lo devuelto de esas ventas
+                             - retiros (tirado, regalado, vencido).
+              Lo devuelto cuenta entero (también lo que se descartó por roto o vencido: entra y sale como retiro).
+              Si la venta después se anuló, ni la venta ni sus devoluciones cuentan (la anulación devolvió el resto).
               Solo para los productos creados después del historial (de los de antes no se sabe el inicial).
   3. Socios:  el vencimiento del socio = el "vence nuevo" de su última cuota sin anular. Si alguien lo cambió
               a mano después de esa cuota, no es un error: queda como aviso, con quién y cuándo.
@@ -26,7 +29,7 @@ from typing import Any
 CENTAVOS = Decimal("0.01")
 # Lo que mueve el stock y tiene su propio registro (ventas_detalle, compras_detalle, retiros...): su cambio de
 # stock no se cuenta desde el historial (si no, se contaría dos veces). Es la misma lista del disparador.
-MOVIMIENTOS = ("venta", "compra", "retiro", "anulacion")
+MOVIMIENTOS = ("venta", "compra", "retiro", "anulacion", "devolucion")
 # Lo que le corre el vencimiento a un socio sin ser "a mano"
 POR_CUOTA = ("cuota", "anulacion")
 
@@ -108,8 +111,10 @@ def controlar_ventas(ventas: list[dict], detalle: list[dict], r: Resultado) -> N
 
 
 def controlar_stock(productos: list[dict], historial: list[dict], ventas: list[dict], detalle: list[dict],
-                    compras_detalle: list[dict], retiros: list[dict], r: Resultado) -> None:
+                    compras_detalle: list[dict], retiros: list[dict], r: Resultado,
+                    devoluciones: list[dict] = (), devoluciones_items: list[dict] = ()) -> None:
     anuladas = {_id(v["id"]) for v in ventas if v.get("anulada") is not None}
+    venta_de = {_id(d["id"]): _id(d["venta_id"]) for d in devoluciones}
     cambios: dict[int, list[dict]] = {}
     for h in historial:
         if h["tabla_afectada"] == "productos":
@@ -134,15 +139,17 @@ def controlar_stock(productos: list[dict], historial: list[dict], ventas: list[d
                 a_mano += _dec(_json(h["datos_nuevos"])["stock"]) - _dec(_json(h["datos_anteriores"])["stock"])
         compras = suma(compras_detalle, pid)
         vendido = suma(detalle, pid, lambda d: _id(d["venta_id"]) not in anuladas)
+        devuelto = suma(devoluciones_items, pid, lambda i: venta_de.get(_id(i["devolucion_id"])) not in anuladas)
         retirado = suma(retiros, pid)
-        esperado = inicial + a_mano + compras - vendido - retirado
+        esperado = inicial + a_mano + compras - vendido + devuelto - retirado
         hoy = _dec(p["stock"])
         if hoy != esperado:
             r.problemas.append({
                 "control": "stock", "id": pid, "nombre": p.get("nombre"),
                 "detalle": (f"hay {_texto(hoy)} y las cuentas dan {_texto(esperado)} = inicial {_texto(inicial)} "
                             f"+ cambios a mano {_texto(a_mano)} + compras {_texto(compras)} - ventas {_texto(vendido)} "
-                            f"- retiros {_texto(retirado)}"),
+                            + (f"+ devoluciones {_texto(devuelto)} " if devuelto else "")
+                            + f"- retiros {_texto(retirado)}"),
             })
     r.controlados["productos"] = controlados
 
@@ -185,11 +192,12 @@ def controlar_socios(socios: list[dict], cuotas: list[dict], historial: list[dic
 
 def controlar_todo(t: dict[str, list[dict]]) -> Resultado:
     """t: las filas abiertas de UN comercio, por tabla (ventas, ventas_detalle, productos, compras_detalle,
-    retiros, socios, cuotas y auditoria_cambios)."""
+    retiros, devoluciones, devoluciones_items, socios, cuotas y auditoria_cambios)."""
     r = Resultado()
     historial = t.get("auditoria_cambios", [])
     controlar_ventas(t.get("ventas", []), t.get("ventas_detalle", []), r)
     controlar_stock(t.get("productos", []), historial, t.get("ventas", []), t.get("ventas_detalle", []),
-                    t.get("compras_detalle", []), t.get("retiros", []), r)
+                    t.get("compras_detalle", []), t.get("retiros", []), r,
+                    t.get("devoluciones", []), t.get("devoluciones_items", []))
     controlar_socios(t.get("socios", []), t.get("cuotas", []), historial, r)
     return r

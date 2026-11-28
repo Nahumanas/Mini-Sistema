@@ -33,7 +33,7 @@ describe("resumen", () => {
       venta({ id: 1, items: [item(1, 2, 1000, { costoUnitario: 600 })] }), // cobra 2000, cuesta 1200
       venta({ id: 2, items: [item(2, 1, 500, { costoUnitario: 300 }), item(3, 3, 100, { costoUnitario: 50 })] }), // 800, cuesta 450
     ]);
-    expect(r).toEqual({ total: 2800, cantidad: 2, unidades: 6, ganancia: 1150, ticketPromedio: 1400 });
+    expect(r).toEqual({ total: 2800, cantidad: 2, unidades: 6, ganancia: 1150, ticketPromedio: 1400, devuelto: 0 });
   });
 
   it("la ganancia descuenta las promos (usa lo cobrado, no el precio de lista)", () => {
@@ -43,7 +43,7 @@ describe("resumen", () => {
   });
 
   it("sin ventas da todo en cero (sin dividir por cero)", () => {
-    expect(resumen([])).toEqual({ total: 0, cantidad: 0, unidades: 0, ganancia: 0, ticketPromedio: 0 });
+    expect(resumen([])).toEqual({ total: 0, cantidad: 0, unidades: 0, ganancia: 0, ticketPromedio: 0, devuelto: 0 });
   });
 });
 

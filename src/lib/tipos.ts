@@ -78,6 +78,8 @@ export type Venta = {
   provisorio?: string; // cobrada sin internet y todavía sin mandar: "SC-K7QD-12" (todavía no tiene N°)
   // Factura de ARCA que salió con la venta (si el comercio factura al cobrar): la Caja la sigue hasta que ARCA conteste
   factura?: { id: number; estado: "pendiente" | "enviando" | "autorizada" | "rechazada" };
+  // Solo en los reportes: una devolución puesta como venta en negativo (su id). Ver lib/devoluciones.ts (comoVentas).
+  devolucion?: number;
 };
 
 /**
@@ -96,7 +98,32 @@ export type Relevo = {
   diferencia: number; // contado − esperado
   nota: string;
   ultimaVentaId: number; // la última venta del turno que termina (para no mezclar las del mismo minuto)
+  ultimaDevolucionId?: number | null; // la última devolución del turno (las de después son del turno que sigue)
   turno?: string | null; // el turno que termina ("Mañana"), si el local tiene turnos cargados
+};
+
+/** Qué pasa con lo devuelto: vuelve al stock, o se descarta (queda como un retiro "tirado" o "vencido"). */
+export type DestinoDevuelto = "stock" | "roto" | "vencido";
+
+/**
+ * Una devolución: el cliente trajo algo de una venta y se le devolvió la plata. La plata sale de la caja abierta
+ * del día de la devolución (cajaId) y se cuenta ese día; la venta queda como estaba. No se cambia ni se borra.
+ */
+export type Devolucion = {
+  id: number;
+  comercioId: number;
+  ventaId: number;
+  ventaNumero: number;
+  ventaAnulada: boolean; // la venta se anuló después: ni la venta ni sus devoluciones cuentan en los reportes
+  cajaId: number;
+  fecha: string; // fecha y hora
+  medioPago: MedioDePago;
+  hechaPor: string;
+  monto: number;
+  motivo: string;
+  notaCreditoId?: number | null; // la nota de crédito de ARCA que salió con la devolución (si la venta tenía factura)
+  // renglon: qué renglón de la venta (0 = el primero, en el orden de venta.items)
+  items: { renglon: number; productoId: number; nombre: string; categoria?: string; cantidad: number; precioUnitario: number; costoUnitario?: number; destino: DestinoDevuelto }[];
 };
 
 /**

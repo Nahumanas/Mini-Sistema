@@ -12,7 +12,8 @@ from .comun import LEER_CLAVES, LEER_COMERCIO, existe
 
 router = APIRouter(tags=["Control de cuentas"])
 
-_TABLAS = ("ventas", "ventas_detalle", "productos", "compras_detalle", "retiros", "socios", "cuotas")
+_TABLAS = ("ventas", "ventas_detalle", "productos", "compras_detalle", "retiros", "devoluciones", "devoluciones_items",
+           "socios", "cuotas")
 # Las que hay que abrir: de las demás alcanza con lo que está a la vista (cantidades, stock, fechas)
 _ABRIR = ("ventas", "ventas_detalle", "productos", "socios")
 

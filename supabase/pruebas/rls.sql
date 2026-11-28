@@ -56,6 +56,35 @@ insert into public.cobros_mp (comercio_id, caja_id, orden_mp, referencia, vence,
   select k.comercio_id, k.id, 'ORD-ANA', gen_random_uuid(), now() + interval '10 minutes', 'Ana', '[]', :'sobre'
   from public.cajas k;
 insert into public.reservas_web (comercio_id, codigo) select id, 'codigo-de-ana-123' from public.comercios;
+-- Una devolución de Ana: solo se carga con privado.devolucion_nueva (la tabla no deja escribir desde la web).
+select count(*) from public.ventas v join public.ventas_detalle d on d.venta_id = v.id,
+  lateral privado.devolucion_nueva(
+    jsonb_build_object('comercio_id', v.comercio_id, 'venta_id', v.id, 'caja_id', v.caja_id, 'medio_pago', 'efectivo', 'hecha_por', 'Ana', 'sobre', :'sobre'),
+    jsonb_build_array(jsonb_build_object('detalle_id', d.id, 'cantidad', 1, 'destino', 'stock', 'sobre', :'sobre'))) x \gset ignorar_
+do $$
+declare n bigint;
+begin
+  if (select count(*) from public.devoluciones) <> 1 or (select count(*) from public.devoluciones_items) <> 1 then
+    raise exception 'FALLA: Ana no ve su devolución';
+  end if;
+  -- Ni la dueña la escribe a mano: no se carga, no se cambia, no se borra (es el registro de lo que salió de la caja)
+  begin
+    insert into public.devoluciones (comercio_id, venta_id, caja_id, medio_pago, hecha_por, sobre)
+      select comercio_id, venta_id, caja_id, 'efectivo', 'Ana', sobre from public.devoluciones;
+    raise exception 'FALLA: se pudo cargar una devolución a mano desde la web';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    update public.devoluciones set medio_pago = 'debito';
+    raise exception 'FALLA: se pudo cambiar una devolución desde la web';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    delete from public.devoluciones_items;
+    raise exception 'FALLA: se pudo borrar lo devuelto desde la web';
+  exception when insufficient_privilege then null;
+  end;
+end $$;
 
 do $$ begin
   if (select count(*) from public.ventas) <> 1 then raise exception 'FALLA: Ana no ve su propia venta'; end if;
@@ -167,7 +196,7 @@ begin
   if (select count(*) from public.duenos) <> 1 then raise exception 'FALLA: Beto ve fichas de otros dueños'; end if;
   if (select count(*) from public.comercios) <> 1 then raise exception 'FALLA: Beto ve comercios ajenos'; end if;
   foreach t in array array['productos','cajas','ventas','ventas_detalle','gastos','socios','cifrado_duenos','claves_comercio',
-                         'cobros_mp','auditoria_cambios','reservas_web'] loop
+                         'cobros_mp','auditoria_cambios','reservas_web','devoluciones','devoluciones_items'] loop
     execute format('select count(*) from public.%I', t) into n;
     if n <> 0 then raise exception 'FALLA: Beto ve % filas de % de Ana', n, t; end if;
   end loop;
@@ -190,6 +219,17 @@ do $$ begin
   begin
     insert into public.gastos (comercio_id, fecha, sobre) values (1, current_date, 'v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA');
     raise exception 'FALLA: Beto pudo cargar un gasto en el comercio de Ana';
+  exception when insufficient_privilege then null;
+  end;
+end $$;
+
+-- 3a) Beto no le hace una devolución a una venta de Ana (aunque adivine los números): la plata saldría de la caja de Ana.
+do $$ begin
+  begin
+    perform privado.devolucion_nueva(
+      '{"comercio_id": 1, "venta_id": 1, "caja_id": 1, "medio_pago": "efectivo", "hecha_por": "Beto", "sobre": "v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}',
+      '[{"detalle_id": 1, "cantidad": 1, "destino": "stock", "sobre": "v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}]');
+    raise exception 'FALLA: Beto le hizo una devolución a una venta de Ana';
   exception when insufficient_privilege then null;
   end;
 end $$;

@@ -56,6 +56,10 @@ CAMPOS: dict[str, dict[str, str]] = {
     "facturas_items": {"nombre": TEXTO, "precio_unitario": NUMERO},
     # El comprador identificado de una factura (facturas.receptor): lo que no va a ARCA, solo se imprime
     "facturas_receptor": {"nombre": TEXTO, "domicilio": TEXTO},
+    # Una devolución (cuánto se devolvió y por qué) y lo que se devolvió, como estaba en la venta (así los reportes
+    # la pueden restar aunque la venta sea vieja y ya no se cargue)
+    "devoluciones": {"monto": NUMERO, "motivo": TEXTO},
+    "devoluciones_items": {"nombre": TEXTO, "categoria": TEXTO, "precio_unitario": NUMERO, "costo_unitario": NUMERO},
 }
 
 # Las huellas son para la base: la página no las necesita.

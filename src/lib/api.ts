@@ -2,7 +2,7 @@ import type { MedioDePago } from "./formato";
 import { alPerderLaLlave, borrarLlave, llaveGuardada } from "./llave";
 import { red } from "./red";
 import { hayNube, supabase } from "./supabase";
-import type { AjusteCaja, Asistencia, Caja, Clase, Comercio, Compra, Cuota as CuotaGimnasio, Disciplina, Empleado, Gasto, Lote, Permiso, Plan, Producto, Promo, Proveedor, ReglasGimnasio, Relevo, Reserva, Retiro, Socio, Venta } from "./tipos";
+import type { AjusteCaja, Asistencia, Caja, Clase, Comercio, Compra, Cuota as CuotaGimnasio, DestinoDevuelto, Devolucion, Disciplina, Empleado, Gasto, Lote, Permiso, Plan, Producto, Promo, Proveedor, ReglasGimnasio, Relevo, Reserva, Retiro, Socio, Venta } from "./tipos";
 
 // La conexión con la API de Mantenete (FastAPI, en Render), que guarda todo en Supabase.
 //
@@ -132,6 +132,7 @@ export type DatosDeInicio = {
   cajas: Caja[];
   relevos: Relevo[];
   ventas: Venta[];
+  devoluciones?: Devolucion[]; // las de los últimos 2 meses y las de la caja abierta (falta si la API es de antes)
   promos: Promo[];
   ajustes: AjusteCaja[];
   proveedores: Proveedor[];
@@ -150,6 +151,13 @@ export type DatosDeInicio = {
 };
 
 export type NuevoProducto = Omit<Producto, "id" | "comercioId" | "activo">;
+/** renglon: el renglón de la venta (0 = el primero de venta.items). */
+export type NuevaDevolucion = {
+  items: { renglon: number; cantidad: number; destino: DestinoDevuelto }[];
+  medioPago: MedioDePago;
+  motivo: string;
+  hechaPor: string;
+};
 // stockAntes: el stock que se veía al editar. Si otra compu vendió mientras tanto, la API no lo pisa (409).
 export type CambiosProducto = Partial<Producto> & { stockAntes?: number };
 export type FilaExcel = Pick<Producto, "codigo" | "nombre" | "categoria" | "precioVenta" | "costo" | "stock" | "stockMinimo">;
@@ -324,6 +332,7 @@ export type CopiaDelMes = {
   relevos: Relevo[];
   ajustes: AjusteCaja[];
   ventas: Venta[];
+  devoluciones?: Devolucion[]; // las del mes en que se hicieron (la venta puede ser de otro mes)
   compras: Compra[];
   gastos: Gasto[];
   retiros: Retiro[];
@@ -417,6 +426,9 @@ export const api = {
   anularVenta: (cajaId: number, datos: { ventaId: number; hechoPor: string; motivo: string }) =>
     pedir<{ ajuste: AjusteCaja; venta: Venta; productos: Producto[]; cuota: Cuota | null; socio: Socio | null; notaCredito: Factura | null }>(
       `/cajas/${cajaId}/anular-venta`, "POST", datos),
+  // Devolución de una venta (solo el jefe): stock o descarte, la plata de la caja de hoy y la nota de crédito sola
+  devolverVenta: (ventaId: number, datos: NuevaDevolucion) =>
+    pedir<{ devolucion: Devolucion; productos: Producto[]; retiros: Retiro[]; notaCredito: Factura | null }>(`/ventas/${ventaId}/devolucion`, "POST", datos),
 
   // Factura electrónica de ARCA (solo pruebas de ARCA por ahora): datos fiscales, facturar una venta y reintentar
   facturacion: (comercioId: number) => pedir<EstadoFacturacion>(`/comercios/${comercioId}/facturacion`),

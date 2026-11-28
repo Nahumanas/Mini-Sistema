@@ -207,7 +207,8 @@ export async function descargarReporteExcel(d: DatosReporte, alcance: string) {
     "Ventas",
     "Todas las ventas del período",
     [{ texto: "Fecha", ancho: 12 }, { texto: "Hora", ancho: 8 }, { texto: "N°", ancho: 8 }, { texto: "Medio de pago", ancho: 20 }, { texto: "Subtotal", plata: true }, { texto: "Descuento", plata: true }, { texto: "Total", plata: true }, { texto: "Vendió", ancho: 18 }],
-    d.delPeriodo.map((v) => [ddmm(v.fecha, true), hora(v.fecha), v.numero, MEDIOS_DE_PAGO[v.medioPago], Math.round(v.subtotal), Math.round(v.descuento), Math.round(v.total), v.vendidoPor]),
+    // Las devoluciones van con el N° de la venta, en negativo y avisadas en el medio de pago
+    d.delPeriodo.map((v) => [ddmm(v.fecha, true), hora(v.fecha), v.numero, v.devolucion ? `Devolución (${MEDIOS_DE_PAGO[v.medioPago]})` : MEDIOS_DE_PAGO[v.medioPago], Math.round(v.subtotal), Math.round(v.descuento), Math.round(v.total), v.vendidoPor]),
   );
 
   hojaTabla(

@@ -85,6 +85,7 @@ export function AbrirCaja({ comercioId, nombreComercio, responsable }: { comerci
 export function CerrarCaja({ caja, alTerminar, sinVolver }: { caja: Caja; alTerminar: () => void; sinVolver?: string }) {
   const ventas = useDatos((s) => s.ventas);
   const relevos = useDatos((s) => s.relevos);
+  const devoluciones = useDatos((s) => s.devoluciones);
   const cerrarCaja = useDatos((s) => s.cerrarCaja);
   const avisar = useInterfaz((s) => s.avisar);
   const [contado, setContado] = useState("");
@@ -93,13 +94,15 @@ export function CerrarCaja({ caja, alTerminar, sinVolver }: { caja: Caja; alTerm
   const bloqueo = useBloqueo(true);
 
   const deEstaCaja = ventas.filter((v) => v.cajaId === caja.id);
+  // Las devoluciones de hoy salen de esta caja: restan de su medio de pago
+  const devueltas = devoluciones.filter((d) => d.cajaId === caja.id);
   const porMedio = (Object.keys(MEDIOS_DE_PAGO) as MedioDePago[]).map((m) => ({
     medio: m,
-    total: deEstaCaja.filter((v) => v.medioPago === m).reduce((s, v) => s + v.total, 0),
+    total: deEstaCaja.filter((v) => v.medioPago === m).reduce((s, v) => s + v.total, 0) - devueltas.filter((d) => d.medioPago === m).reduce((s, d) => s + d.monto, 0),
   }));
   // Si hubo relevos, lo que se compara es el último turno: lo que recibió en el relevo + lo que cobró en efectivo.
   // Así un faltante de la tarde no se mezcla con uno de la mañana.
-  const turno = turnoEnCurso(caja, ventas, relevos);
+  const turno = turnoEnCurso(caja, ventas, relevos, devoluciones);
   const esperado = turno.esperado;
   const diferencia = contado === "" ? null : Number(contado) - esperado;
 
@@ -111,6 +114,14 @@ export function CerrarCaja({ caja, alTerminar, sinVolver }: { caja: Caja; alTerm
             <dt className="text-texto-suave">Ventas</dt>
             <dd>{deEstaCaja.length}</dd>
           </div>
+          {devueltas.length > 0 && (
+            <div className="flex justify-between gap-3">
+              <dt className="text-texto-suave">Devoluciones (ya restadas abajo)</dt>
+              <dd>
+                {devueltas.length} · −{pesos(devueltas.reduce((s, d) => s + d.monto, 0))}
+              </dd>
+            </div>
+          )}
           {porMedio.map((m) => (
             <div key={m.medio} className="flex justify-between gap-3">
               <dt className="text-texto-suave">{MEDIOS_DE_PAGO[m.medio]}</dt>
@@ -126,7 +137,7 @@ export function CerrarCaja({ caja, alTerminar, sinVolver }: { caja: Caja; alTerm
                 <dd>{pesos(turno.inicial)}</dd>
               </div>
               <div className="flex justify-between gap-3">
-                <dt className="text-texto-suave">Efectivo cobrado en su turno</dt>
+                <dt className="text-texto-suave">Efectivo cobrado en su turno{turno.efectivoDevuelto > 0 && " (menos lo devuelto)"}</dt>
                 <dd>{pesos(turno.efectivo)}</dd>
               </div>
             </>
@@ -203,7 +214,7 @@ export function CerrarCaja({ caja, alTerminar, sinVolver }: { caja: Caja; alTerm
  * y queda anotado si faltó o sobró algo en SU turno. El que entra arranca con lo contado.
  */
 export function RelevoTurno({ caja, alTerminar, entraSugerido }: { caja: Caja; alTerminar: () => void; entraSugerido?: string }) {
-  const { ventas, relevos, empleados, comercios, registrarRelevo } = useDatos();
+  const { ventas, relevos, devoluciones, empleados, comercios, registrarRelevo } = useDatos();
   const { sesion, ingresar } = useSesion();
   const avisar = useInterfaz((s) => s.avisar);
   const [entra, setEntra] = useState("");
@@ -213,7 +224,7 @@ export function RelevoTurno({ caja, alTerminar, entraSugerido }: { caja: Caja; a
   const [enviando, setEnviando] = useState(false);
   const bloqueo = useBloqueo(true);
 
-  const turno = turnoEnCurso(caja, ventas, relevos);
+  const turno = turnoEnCurso(caja, ventas, relevos, devoluciones);
   const diferencia = contado === "" ? null : Number(contado) - turno.esperado;
   // Si el local tiene turnos, se propone el que corresponde a lo que atendió (se puede cambiar)
   const turnos = comercios.find((c) => c.id === caja.comercioId)?.turnos ?? [];
@@ -244,8 +255,14 @@ export function RelevoTurno({ caja, alTerminar, entraSugerido }: { caja: Caja; a
           </div>
           <div className="flex justify-between gap-3">
             <dt className="text-texto-suave">Efectivo cobrado en el turno</dt>
-            <dd>{pesos(turno.efectivo)}</dd>
+            <dd>{pesos(turno.efectivo + turno.efectivoDevuelto)}</dd>
           </div>
+          {turno.efectivoDevuelto > 0 && (
+            <div className="flex justify-between gap-3">
+              <dt className="text-texto-suave">Devuelto en efectivo</dt>
+              <dd>−{pesos(turno.efectivoDevuelto)}</dd>
+            </div>
+          )}
           <div className="flex justify-between gap-3 border-t border-borde pt-2.5 text-lg font-semibold">
             <dt>Tendría que haber en efectivo</dt>
             <dd>{pesos(turno.esperado)}</dd>

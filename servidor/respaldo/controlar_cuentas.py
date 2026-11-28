@@ -19,7 +19,8 @@ from app.conciliacion import Resultado, controlar_todo
 from .paquete import DATOS, CopiaInservible, abrir_paquete, leer_tablas
 from .probar_descifrado import Abierto, abrir_dueno
 
-_TABLAS = ("ventas", "ventas_detalle", "productos", "compras_detalle", "retiros", "socios", "cuotas")
+_TABLAS = ("ventas", "ventas_detalle", "productos", "compras_detalle", "retiros", "devoluciones", "devoluciones_items",
+           "socios", "cuotas")
 
 
 def controlar_respaldo(tablas: dict[str, list[dict]], abierto: Abierto) -> dict[int, Resultado]:

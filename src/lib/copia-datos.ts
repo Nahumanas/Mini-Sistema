@@ -7,7 +7,7 @@ import { nombreMes, sumarDias } from "./fechas";
 // "Descargar mis datos": la copia de los datos del jefe, ordenada en hojas para el Excel.
 // Acá están las cuentas y las filas (se prueban sin Excel); copia-excel.ts solo las escribe en el archivo.
 //
-// Qué lleva: lo que tiene fecha (ventas, caja, compras, gastos, mermas, cuotas, reservas, facturas) de los meses que
+// Qué lleva: lo que tiene fecha (ventas, devoluciones, caja, compras, gastos, mermas, cuotas, reservas, facturas) de los meses que
 // eligió el jefe, y lo que no tiene fecha (stock, proveedores, empleados, socios, datos del comercio) como está HOY.
 // Qué NO lleva: el historial de auditoría, lo del /admin, el código de empleados, tokens ni certificados.
 
@@ -50,7 +50,7 @@ export const nombrePeriodo = (meses: string[]) =>
 // ---------------------------------------------------------------------------
 
 const VACIA: Copia = {
-  comercios: [], cajas: [], relevos: [], ajustes: [], ventas: [], compras: [], gastos: [], retiros: [], cuotas: [], reservas: [],
+  comercios: [], cajas: [], relevos: [], ajustes: [], ventas: [], devoluciones: [], compras: [], gastos: [], retiros: [], cuotas: [], reservas: [],
   facturas: [], productos: [], proveedores: [], promos: [], lotes: [], empleados: [], socios: [], planes: [], disciplinas: [],
   clases: [], datosFiscales: [],
 };
@@ -84,6 +84,7 @@ export function copiaDeLaDemo(base: BaseDemo, meses: string[]): Copia {
     relevos: base.relevos.filter((r) => enMeses(r.fecha, meses)),
     ajustes: base.ajustes.filter((a) => enMeses(a.fecha, meses)),
     ventas: base.ventas.filter((v) => enMeses(v.fecha, meses)),
+    devoluciones: (base.devoluciones ?? []).filter((d) => enMeses(d.fecha, meses)),
     compras: base.compras.filter((c) => enMeses(c.fecha, meses)),
     gastos: base.gastos.filter((g) => enMeses(g.fecha, meses)),
     retiros: base.retiros.filter((r) => enMeses(r.fecha, meses)),
@@ -117,7 +118,8 @@ const redondear = (n: number) => Math.round(n * 100) / 100;
 
 /**
  * Los números grandes del período.
- * - Ventas: lo cobrado (total con descuento), sin las ventas anuladas.
+ * - Ventas: lo cobrado (total con descuento), sin las ventas anuladas, menos lo devuelto en el período (las devoluciones
+ *   se cuentan el día que se hicieron; las de una venta que después se anuló, no, como la venta).
  * - Costo de lo vendido: lo que costó cada cosa CUANDO se vendió (cantidad × costo de ese momento).
  * - Resultado bruto = ventas − costo de lo vendido. NO es ventas − compras: lo que se compró y sigue en el estante
  *   todavía no es costo (se va a vender el mes que viene).
@@ -126,20 +128,26 @@ const redondear = (n: number) => Math.round(n * 100) / 100;
  */
 export function resumenDeLaCopia(copia: Copia) {
   const validas = copia.ventas.filter((v) => !v.anulada);
-  const ventas = validas.reduce((t, v) => t + v.total, 0);
+  const devueltas = copia.devoluciones.filter((d) => !d.ventaAnulada);
+  const devuelto = devueltas.reduce((t, d) => t + d.monto, 0);
+  const ventas = validas.reduce((t, v) => t + v.total, 0) - devuelto;
   const descuentos = validas.reduce((t, v) => t + v.descuento, 0);
   const sinCosto = validas.flatMap((v) => v.items).filter((i) => i.productoId > 0 && i.costoUnitario == null).length;
-  const costoVendido = validas.flatMap((v) => v.items).reduce((t, i) => t + i.cantidad * (i.costoUnitario ?? 0), 0);
+  // Lo devuelto deja de ser costo de lo vendido (si se descartó, ese costo aparece en las mermas)
+  const costoVendido = validas.flatMap((v) => v.items).reduce((t, i) => t + i.cantidad * (i.costoUnitario ?? 0), 0)
+    - devueltas.flatMap((d) => d.items).reduce((t, i) => t + i.cantidad * (i.costoUnitario ?? 0), 0);
   const gastos = copia.gastos.reduce((t, g) => t + g.monto, 0);
   const mermas = copia.retiros.reduce((t, r) => t + r.costo, 0);
   const compras = copia.compras.reduce((t, c) => t + c.total, 0);
   const bruto = ventas - costoVendido;
   const porMedio = (Object.keys(MEDIOS_DE_PAGO) as MedioDePago[])
-    .map((m) => ({ medio: MEDIOS_DE_PAGO[m], monto: redondear(validas.filter((v) => v.medioPago === m).reduce((t, v) => t + v.total, 0)) }))
+    .map((m) => ({ medio: MEDIOS_DE_PAGO[m], monto: redondear(validas.filter((v) => v.medioPago === m).reduce((t, v) => t + v.total, 0) - devueltas.filter((d) => d.medioPago === m).reduce((t, d) => t + d.monto, 0)) }))
     .filter((x) => x.monto > 0);
   return {
     cantidadVentas: validas.length,
     anuladas: copia.ventas.length - validas.length,
+    devoluciones: devueltas.length,
+    devuelto: redondear(devuelto),
     ventas: redondear(ventas),
     descuentos: redondear(descuentos),
     costoVendido: redondear(costoVendido),
@@ -158,6 +166,7 @@ export function resumenDeLaCopia(copia: Copia) {
 // ---------------------------------------------------------------------------
 
 const MOTIVOS_RETIRO = { tirado: "Se tiró", regalado: "Se regaló", vencido: "Venció" } as const;
+const DESTINOS = { stock: "volvió al stock", roto: "roto, se tiró", vencido: "vencido, se tiró" } as const;
 const TIPOS_PROMO = { combo: "Combo (2x1, 3x2…)", producto: "Producto o categoría", medio_pago: "Medio de pago" } as const;
 const ESTADOS_FACTURA = { pendiente: "Pendiente", enviando: "Enviando", autorizada: "Autorizada", rechazada: "Rechazada" } as const;
 const ESTADOS_RESERVA = { reservado: "Reservado", espera: "En espera", vino: "Vino", falto: "Faltó", cancelado: "Canceló" } as const;
@@ -223,6 +232,20 @@ export function armarHojas(copia: Copia): Hoja[] {
       filas: copia.ventas.flatMap((v) =>
         v.items.map((i) => fila(v.comercioId, [v.numero, v.fecha, i.nombre, i.categoria ?? "", i.cantidad, i.precioUnitario, i.costoUnitario ?? null, redondear(i.cantidad * i.precioUnitario), siNo(!!v.anulada)])),
       ),
+    },
+    {
+      nombre: "Devoluciones",
+      columnas: conComercio([
+        { texto: "Venta N°" }, { texto: "Fecha", tipo: "fechaHora" }, { texto: "Medio de pago", ancho: 18 }, { texto: "Devuelto", tipo: "plata" },
+        { texto: "Qué se devolvió", ancho: 40 }, { texto: "Motivo", ancho: 30 }, { texto: "Lo hizo" }, { texto: "Nota de crédito" },
+        { texto: "Venta anulada después" },
+      ]),
+      filas: copia.devoluciones.map((d) => {
+        const nota = d.notaCreditoId == null ? null : factura.get(d.notaCreditoId);
+        return fila(d.comercioId, [d.ventaNumero, d.fecha, medio(d.medioPago), d.monto,
+          d.items.map((i) => `${i.cantidad} x ${i.nombre} (${DESTINOS[i.destino] ?? i.destino})`).join(", "), d.motivo, d.hechaPor,
+          d.notaCreditoId == null ? "" : nota ? numeroFactura(nota) : "de otro mes", siNo(d.ventaAnulada)]);
+      }),
     },
     {
       nombre: "Caja",
