@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
-import type { CambiosProducto, DatosDeInicio, Factura, NuevaDevolucion } from "@/lib/api";
+import type { CambiosProducto, DatosDeInicio, EstadoFactura, Factura, NuevaDevolucion } from "@/lib/api";
 import { crearDatosDemo, DUENO, type BaseDemo } from "@/lib/datos-demo";
 import { sacarDeTandas } from "@/lib/calculos";
 import { ahora, hoy } from "@/lib/fechas";
@@ -627,4 +627,14 @@ function migrar(g: Partial<EstadoDatos>, version: number): EstadoDatos {
   }
   if (version < 6) d.devoluciones = [];
   return d;
+}
+
+/**
+ * Lo que contestó ARCA, anotado en la venta (la Caja mira la factura de la última venta hasta que ARCA contesta).
+ * Sin esto, la venta seguía "sin respuesta" en el navegador y la Devolución la frenaba aunque ya estuviera autorizada.
+ */
+export function anotarEstadoFactura(facturaId: number, estado: EstadoFactura) {
+  const { ventas } = useDatos.getState();
+  if (!ventas.some((v) => v.factura?.id === facturaId && v.factura.estado !== estado)) return;
+  useDatos.setState({ ventas: ventas.map((v) => (v.factura?.id === facturaId ? { ...v, factura: { id: facturaId, estado } } : v)) });
 }

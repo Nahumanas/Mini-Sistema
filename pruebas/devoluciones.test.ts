@@ -164,3 +164,18 @@ describe("Descargar mis datos resta lo devuelto", () => {
     expect(r.porMedio).toEqual([{ medio: "Efectivo", monto: 1000 }]);
   });
 });
+
+describe("la factura de la venta, al día", () => {
+  it("lo que contestó ARCA queda en la venta del navegador (la Devolución ya no la frena)", async () => {
+    const { anotarEstadoFactura, useDatos } = await import("@/store/datos");
+    const conFactura = venta({ id: 70, factura: { id: 900, estado: "pendiente" } });
+    const otra = venta({ id: 71, factura: { id: 901, estado: "pendiente" } });
+    useDatos.setState({ ventas: [conFactura, otra] });
+    anotarEstadoFactura(900, "autorizada");
+    expect(useDatos.getState().ventas.map((v) => v.factura?.estado)).toEqual(["autorizada", "pendiente"]);
+    // Si ya estaba así, no se toca la lista (no se redibuja la pantalla de gusto)
+    const antes = useDatos.getState().ventas;
+    anotarEstadoFactura(900, "autorizada");
+    expect(useDatos.getState().ventas).toBe(antes);
+  });
+});
