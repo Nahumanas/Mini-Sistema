@@ -16,6 +16,19 @@ Acá viven las tablas de Mantenete en la nube y las reglas que cuidan que **cada
 5. Un visitante que no ingresó no ve ninguna tabla.
 6. Una sola caja abierta por comercio, aunque haya varias compus.
 
+## Jefe y empleado: el navegador solo entra, todo lo demás pasa por la API
+
+El empleado trabaja en la compu donde el dueño ya entró con Google, así que tiene la sesión de Supabase del
+dueño (rol `authenticated`). Por eso, desde la migración `20261202000000_cerrar_data_api.sql`:
+
+- **`authenticated` (el navegador) no puede escribir ninguna tabla** ni leer nada salvo el nombre y el mail de
+  su ficha (`duenos.nombre`, `duenos.email`). Tampoco puede entrar al esquema `privado`.
+- **La API escribe con su propio rol, `mantenete_api_backend`** (sin login: la API se conecta igual que siempre y
+  en cada pedido se "pone el traje" de este rol con el token del usuario, así el RLS separa a los dueños).
+  La Data API no puede usar este rol.
+- **Tabla nueva:** los permisos se le dan a `mantenete_api_backend`, nunca a `authenticated`. La prueba
+  `pruebas/rls.sql` corta si `authenticated` tiene algún permiso de más.
+
 > La **clave secreta** de Supabase (`sb_secret_...`) se saltea todas estas reglas: solo va en las variables del servidor (Render) y nunca se usa para lo que pide un usuario.
 
 ## Migraciones: se aplican solas al mergear

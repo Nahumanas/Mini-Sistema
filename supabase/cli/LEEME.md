@@ -44,6 +44,8 @@ Listo: desde ahí, cada merge con una migración nueva se aplica solo.
   más que la migración). Agregar una tabla o una columna con valor por defecto: sin problema. Borrar o renombrar
   algo que la API usa: en dos PRs (primero la API deja de usarlo, después la migración lo borra).
 - Una tabla nueva en `public` sigue necesitando su RLS y el disparador `frenar_si_suspendido`.
+- Sus permisos van a `mantenete_api_backend` (el rol de la API), **no** a `authenticated` (el navegador): ver
+  `supabase/README.md`, "Jefe y empleado".
 
 ## Ojo con Mercado Pago (PR #26)
 

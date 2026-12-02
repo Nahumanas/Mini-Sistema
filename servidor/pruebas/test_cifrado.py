@@ -258,8 +258,10 @@ def test_sin_secretos_en_render_lo_demas_sigue_andando(cliente, monkeypatch):
     r = cliente.post("/yo/pin/verificar", json={"pin": "4826"}, headers=con_cifrado)
     assert r.status_code == 503 and "Nahuel" in r.json()["detail"]
     assert cliente.get("/yo/llave", headers=_con(con_cifrado, llave)).status_code == 503
-    # El que no activó el cifrado entra igual, y la API sigue andando
-    assert cliente.post("/yo/pin/verificar", json={"pin": "4826"}, headers=sin_cifrado).json() == {"ok": True}
+    # Desde que la huella del PIN lleva pimienta (migración 20261202000000), el que no activó el cifrado tampoco
+    # puede comprobar su PIN sin ella (mismo aviso), pero la API sigue andando
+    r = cliente.post("/yo/pin/verificar", json={"pin": "4826"}, headers=sin_cifrado)
+    assert r.status_code == 503 and "Nahuel" in r.json()["detail"]
     assert cliente.get("/inicio", headers=sin_cifrado).status_code == 200
 
     # Si cambian SECRETO_SESION, las llaves viejas dejan de servir (hay que volver a poner el PIN), pero no se pierde nada

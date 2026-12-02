@@ -2,6 +2,16 @@
 
 En la nube la "huella" del PIN no sale nunca de la base: la página manda el PIN y la API dice si es
 correcto. La huella es PBKDF2 (miles de vueltas de SHA-256 con sal), más lenta de adivinar que la de la demo.
+
+Con pimienta (desde la migración 20261202000000): antes de PBKDF2 el PIN se mezcla (HMAC) con una clave que
+sale de PIMIENTA_CIFRADO, que vive solo en Render. Sin ella, con una copia de la base o leyendo la huella,
+no se puede probar PIN por PIN en otra compu: un PIN de 4 números ya no sale en segundos.
+Las huellas viejas (sin pimienta) se siguen aceptando y se cambian por una nueva la próxima vez que el
+jefe pone bien su PIN (ver llaves.renovar_huella). Nadie tiene que hacer nada.
+
+El número de vueltas lo decide SIEMPRE el servidor (VUELTAS). El que viene escrito en la huella guardada no se
+usa para calcular: si no es exactamente VUELTAS, la huella no vale. Así nadie puede guardar una huella con
+2.000 millones de vueltas y trabar la API (auditoría, medio 9).
 """
 
 import hashlib
@@ -11,25 +21,51 @@ import time
 
 from fastapi import HTTPException
 
-VUELTAS = 100_000
+from . import cifrado
+
+VUELTAS = 100_000  # fijo en el código: si se cambiara, ningún PIN guardado coincidiría más
+SIN_PIMIENTA = "pbkdf2_sha256"  # huellas viejas
+CON_PIMIENTA = "pbkdf2_sha256_p"
+_SAL = re.compile(r"[0-9a-f]{32}")
+_CALCULO = re.compile(r"[0-9a-f]{64}")
 INTENTOS_MAXIMOS = 5  # PIN (o código o frase) mal escrito 5 veces seguidas...
 ESPERA_SEGUNDOS = 60  # ...y se traba un minuto (además de la espera que ya pone la página)
 _fallos: dict[str, tuple[int, float]] = {}  # usuario (o usuario|lo que se prueba) → (fallos seguidos, trabado hasta)
 
 
-def huella(pin: str, sal: str, vueltas: int = VUELTAS) -> str:
-    calculo = hashlib.pbkdf2_hmac("sha256", pin.encode(), bytes.fromhex(sal), vueltas).hex()
-    return f"pbkdf2_sha256${vueltas}${calculo}"
+def _calcular(pin: str, sal: str, esquema: str) -> str:
+    secreto = pin.encode()
+    if esquema == CON_PIMIENTA:
+        secreto = hmac.new(cifrado.pimienta_pin(), secreto, hashlib.sha256).digest()
+    return hashlib.pbkdf2_hmac("sha256", secreto, bytes.fromhex(sal), VUELTAS).hex()
+
+
+def huella(pin: str, sal: str) -> str:
+    """La huella para guardar. Con la pimienta cargada (Render), siempre con pimienta."""
+    esquema = CON_PIMIENTA if cifrado.configurado() else SIN_PIMIENTA
+    return f"{esquema}${VUELTAS}${_calcular(pin, sal, esquema)}"
 
 
 def coincide(pin: str, sal: str | None, guardada: str | None) -> bool:
-    if not sal or not guardada:
+    """¿Es ese el PIN? Solo acepta huellas con el formato exacto de la API; cualquier otra cosa, no coincide
+    (sin calcular nada: una huella rara no puede hacer trabajar al servidor)."""
+    if not sal or not guardada or not _SAL.fullmatch(sal):
         return False
-    try:
-        _, vueltas, _ = guardada.split("$")
-        return hmac.compare_digest(huella(pin, sal, int(vueltas)), guardada)
-    except ValueError:
+    partes = guardada.split("$")
+    if len(partes) != 3:
         return False
+    esquema, vueltas, calculo = partes
+    if esquema not in (SIN_PIMIENTA, CON_PIMIENTA) or vueltas != str(VUELTAS) or not _CALCULO.fullmatch(calculo):
+        return False
+    if esquema == CON_PIMIENTA:
+        cifrado.exigir_configurado()  # sin la pimienta en Render no se puede comprobar: la API contesta 503 (avisar a Nahuel)
+    # compare_digest tarda lo mismo acierte o no: no da pistas de cuántos caracteres coincidieron
+    return hmac.compare_digest(_calcular(pin, sal, esquema), calculo)
+
+
+def hay_que_renovar(guardada: str | None) -> bool:
+    """¿Es una huella vieja (sin pimienta) que conviene cambiar ahora que el PIN se comprobó?"""
+    return bool(guardada) and guardada.split("$")[0] == SIN_PIMIENTA and cifrado.configurado()
 
 
 # PIN muy usados que no son seguidos ni repetidos: columnas y diagonales del teclado, pares e impares (igual que lib/pin.ts)

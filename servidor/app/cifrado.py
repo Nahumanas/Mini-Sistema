@@ -93,6 +93,12 @@ def pimienta() -> bytes:
     return _secreto(config.PIMIENTA_CIFRADO, "PIMIENTA_CIFRADO", "pimienta")
 
 
+def pimienta_pin() -> bytes:
+    """Con lo que se mezcla el PIN antes de su huella (pin.py). Sale de la misma pimienta, pero es otra clave
+    (HKDF con otro "para"): así no hace falta otra variable en Render."""
+    return _secreto(config.PIMIENTA_CIFRADO, "PIMIENTA_CIFRADO", "pin-huella")
+
+
 def envoltura_web() -> bytes:
     """Con lo que se envuelve la copia de la clave de un gimnasio con las reservas web prendidas
     (sale de la pimienta, pero es otra clave: HKDF con otro "para")."""

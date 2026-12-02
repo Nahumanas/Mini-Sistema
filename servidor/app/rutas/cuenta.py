@@ -7,7 +7,9 @@ from .. import cifrado
 from ..autenticacion import Usuario, usuario_actual
 from ..base import como_usuario, leer
 from ..formato import a_camel
-from ..llaves import CUENTA, FICHA, SIN_CUENTA, abrir_dueno_con_pin, ficha_de, ficha_del_dueno, respuesta, sin_cambios
+from ..llaves import (
+    CUENTA, FICHA, SIN_CUENTA, abrir_dueno_con_pin, ficha_de, ficha_del_dueno, renovar_huella, respuesta, sin_cambios,
+)
 from ..pin import anotar_intento, coincide, huella, revisar_traba, validar_pin_nuevo
 
 router = APIRouter(tags=["Cuenta"])
@@ -54,6 +56,7 @@ def verificar_pin(datos: Pin, usuario: Usuario = Depends(usuario_actual)):
     anotar_intento(usuario.id, correcto)
     if not correcto:
         return {"ok": False}
+    renovar_huella(usuario, ficha, datos.pin)  # huella vieja sin pimienta → nueva (una sola vez)
     if ficha["clave_pin"] is None:
         return {"ok": True}
     llave = cifrado.nueva_llave(usuario.id, "jefe", dueno=abrir_dueno_con_pin(ficha, datos.pin))

@@ -28,6 +28,7 @@ from ..llaves import (
     crear_clave_comercio,
     ficha_del_dueno,
     llave_requerida,
+    renovar_huella,
     respuesta,
     sin_cambios,
 )
@@ -103,6 +104,7 @@ def activar(datos: Activacion, usuario: Usuario = Depends(usuario_actual)):
     anotar_intento(usuario.id, correcto)
     if not correcto:
         raise HTTPException(403, "El PIN de jefe no es correcto.")
+    renovar_huella(usuario, ficha, datos.pin)
     if not cifrado.frase_valida(datos.frase):
         raise HTTPException(422, "El código de recuperación no es válido: copialo tal cual te lo mostramos.")
 
@@ -196,6 +198,7 @@ def cambiar_codigo(comercio_id: int, datos: CodigoNuevo, usuario: Usuario = Depe
     anotar_intento(usuario.id, correcto)
     if not correcto:
         raise HTTPException(403, "El PIN de jefe no es correcto.")
+    renovar_huella(usuario, ficha, datos.pin)
     validar_codigo_empleados(datos.codigo, datos.pin)
 
     clave_dueno = abrir_dueno_con_pin(ficha, datos.pin)

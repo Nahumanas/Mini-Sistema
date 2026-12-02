@@ -1,7 +1,9 @@
 """Conexión a la base, SIEMPRE como el usuario que pide (así se aplican las reglas RLS).
 
 Cada pedido abre una transacción y, adentro, se "pone el traje" del usuario:
-  role = authenticated                    → deja de ser administrador: el RLS se aplica
+  role = mantenete_api_backend            → deja de ser administrador: el RLS se aplica. Es el rol propio de la
+                                            API (migración 20261202000000): el navegador (authenticated) ya no
+                                            puede escribir nada directo; solo la API, con este rol.
   request.jwt.claims = <su token>         → auth.uid() devuelve SU id
   mantenete.quien = "jefe" o "empleado:12" → lo anota el historial de cambios (si se pasó la llave)
   mantenete.motivo = "venta", "a mano"...   → por qué cambió el stock o un precio (historial de cambios)
@@ -48,8 +50,9 @@ def cerrar_pool() -> None:
 
 
 # El "traje" del usuario, todo en una sola consulta (la base está lejos del servidor: cada ida y vuelta se nota).
-# set_config('role', ..., true) es lo mismo que "set local role authenticated".
-TRAJE = """select set_config('role', 'authenticated', true),
+# set_config('role', ..., true) es lo mismo que "set local role mantenete_api_backend".
+ROL_API = "mantenete_api_backend"
+TRAJE = f"""select set_config('role', '{ROL_API}', true),
                   set_config('request.jwt.claims', %s, true),
                   set_config('request.jwt.claim.sub', %s, true),
                   set_config('mantenete.quien', %s, true),

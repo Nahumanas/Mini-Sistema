@@ -28,8 +28,10 @@ do $$ begin
 end $$;
 delete from auth.users where email = 'colado@gmail.com';
 
--- ---------- Ana carga su kiosco (conectada con SU token) ----------
-set role authenticated;
+-- ---------- Ana carga su kiosco (por la API, con SU token) ----------
+-- La API trabaja con su propio rol (mantenete_api_backend) y el token del usuario: el RLS separa a los dueños.
+-- (Lo que puede hacer el navegador solo, con la sesión del dueño, se prueba más abajo: casi nada.)
+set role mantenete_api_backend;
 select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000000a', false) \gset ignorar_
 
 -- Los datos del negocio van cifrados en "sobre" (los cifra la API): acá van sobres y huellas de ejemplo.
@@ -352,7 +354,7 @@ end $$;
 -- ---------- Un usuario sin invitación (sin ficha) no puede crear comercios ----------
 reset role;
 insert into auth.users (id, email) values ('00000000-0000-0000-0000-00000000000d', 'otro@gmail.com');
-set role authenticated;
+set role mantenete_api_backend;
 select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000000d', false) \gset ignorar_
 do $$ begin
   if (select count(*) from public.comercios) <> 0 then raise exception 'FALLA: un usuario sin ficha ve comercios'; end if;
@@ -385,6 +387,122 @@ begin
 end $$;
 reset role;
 
+-- ---------- El navegador (authenticated, la sesión del dueño en la compu del local) no toca nada directo ----------
+-- Auditoría de seguridad, graves 1-3 y medios 9-10: un empleado con la sesión del dueño abierta podía escribir
+-- las tablas por la Data API saltándose la API (PIN de jefe, permisos, llaves del cifrado, cobros de MP).
+-- Ahora lo único que puede es leer el nombre y el mail de SU ficha (src/store/cuenta.ts).
+set role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000000a', false) \gset ignorar_
+do $$
+declare
+  t text;
+  intento text;
+begin
+  -- Su nombre y su mail sí (y solo los suyos)
+  if (select count(*) from public.duenos) <> 1 or (select nombre from public.duenos) is null then
+    raise exception 'FALLA: el navegador no puede leer el nombre de su ficha';
+  end if;
+  -- La huella del PIN no (grave 1)
+  begin
+    perform pin_huella from public.duenos;
+    raise exception 'FALLA: el navegador puede leer la huella del PIN';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform pin_sal from public.duenos;
+    raise exception 'FALLA: el navegador puede leer la sal del PIN';
+  exception when insufficient_privilege then null;
+  end;
+  -- Escribir, nada (graves 2 y 3, medios 9 y 10)
+  foreach intento in array array[
+    'update public.duenos set pin_huella = ''pbkdf2_sha256$2147483647$00''',
+    'update public.duenos set telegram_chat_id = 999',
+    'update public.duenos set nombre = ''Otro''',
+    'update public.comercios set permisos_empleado = ''{}''',
+    'insert into public.empleados (comercio_id, nombre) select id, ''Intruso'' from public.comercios',
+    'update public.empleados set activo = true',
+    'delete from public.ventas',
+    'delete from public.relevos',
+    'delete from public.cajas',
+    'update public.productos set stock = 0',
+    'update public.cifrado_duenos set clave_frase = ''v1:falsa''',
+    'insert into public.cifrado_duenos (dueno_id) values (1)',
+    'update public.claves_comercio set clave_empleado = null',
+    'update public.reservas_web set clave_web = null',
+    'update public.cobros_mp set estado = ''esperando''',
+    'update public.cobros_mp set orden_mp = ''ORD-OTRA''',
+    'update public.mercadopago_cuentas set conectada = now()'
+  ] loop
+    begin
+      execute intento;
+      raise exception 'FALLA: el navegador pudo hacer: %', intento;
+    exception when insufficient_privilege then null;
+    end;
+  end loop;
+  -- Leer el resto de las tablas, tampoco (todo pasa por la API)
+  for t in select tablename from pg_tables where schemaname = 'public' and tablename <> 'duenos' loop
+    begin
+      execute format('select count(*) from public.%I', t);
+      raise exception 'FALLA: el navegador puede leer %', t;
+    exception when insufficient_privilege then null;
+    end;
+  end loop;
+  -- Ni las funciones internas (aunque algún día se publicara el esquema privado en la Data API)
+  begin
+    perform privado.token_mercadopago(1);
+    raise exception 'FALLA: el navegador puede llamar a una función de privado';
+  exception when insufficient_privilege then null;
+  end;
+end $$;
+reset role;
+
+-- Y en toda la base: authenticated no tiene ningún permiso de escribir en public, ni de leer otra cosa que
+-- duenos.nombre y duenos.email (si una migración nueva le da algo, esto lo avisa).
+do $$
+declare sobra text;
+begin
+  select string_agg(format('%s %s', c.relname, p), ', ') into sobra
+  from pg_class c cross join unnest(array['SELECT', 'INSERT', 'UPDATE', 'DELETE']) p
+  where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'v', 'm', 'p')
+    and has_table_privilege('authenticated', c.oid, p);
+  if sobra is not null then raise exception 'FALLA: el navegador (authenticated) tiene permisos de tabla: %', sobra; end if;
+  select string_agg(format('%s.%s %s', c.relname, a.attname, p), ', ') into sobra
+  from pg_class c join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+  cross join unnest(array['SELECT', 'INSERT', 'UPDATE']) p
+  where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'v', 'm', 'p')
+    and has_column_privilege('authenticated', c.oid, a.attnum, p)
+    and not (c.relname = 'duenos' and a.attname in ('nombre', 'email') and p = 'SELECT');
+  if sobra is not null then raise exception 'FALLA: el navegador (authenticated) tiene permisos de columna: %', sobra; end if;
+  if has_schema_privilege('authenticated', 'privado', 'USAGE') then
+    raise exception 'FALLA: el navegador (authenticated) puede entrar al esquema privado';
+  end if;
+  -- La Data API no puede ponerse el traje de la API
+  if exists (select from pg_auth_members m where m.roleid = 'mantenete_api_backend'::regrole
+             and m.member in (select oid from pg_roles where rolname in ('authenticated', 'anon', 'authenticator'))) then
+    raise exception 'FALLA: un rol de la Data API puede usar el rol de la API';
+  end if;
+end $$;
+
+-- ---------- Un pago de Mercado Pago no se recicla (medio 10) ----------
+-- Ni siquiera la API (con su rol) puede volver a "esperando" un cobro resuelto ni pasarle otra orden.
+set role mantenete_api_backend;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000000a', false) \gset ignorar_
+do $$ begin
+  update public.cobros_mp set estado = 'cancelado' where orden_mp = 'ORD-ANA';
+  begin
+    update public.cobros_mp set estado = 'esperando' where orden_mp = 'ORD-ANA';
+    raise exception 'FALLA: un cobro resuelto volvió a esperando';
+  exception when check_violation then null;
+  end;
+  begin
+    insert into public.cobros_mp (comercio_id, caja_id, orden_mp, referencia, vence, vendido_por, detalle, sobre)
+      select comercio_id, caja_id, 'ORD-ANA', gen_random_uuid(), now(), 'Ana', '[]', sobre from public.cobros_mp limit 1;
+    raise exception 'FALLA: dos cobros con la misma orden de Mercado Pago';
+  exception when unique_violation then null;
+  end;
+end $$;
+reset role;
+
 -- ---------- Ninguna tabla quedó sin RLS ----------
 do $$
 declare faltan text;
@@ -405,7 +523,7 @@ declare
   permisos text[] := array['TRUNCATE', 'TRIGGER', 'REFERENCES']
     || case when current_setting('server_version_num')::int >= 170000 then array['MAINTAIN'] else '{}' end;
 begin
-  foreach rol in array array['anon', 'authenticated'] loop
+  foreach rol in array array['anon', 'authenticated', 'mantenete_api_backend'] loop
     foreach permiso in array permisos loop
       for t in select tablename from pg_tables where schemaname = 'public' loop
         if has_table_privilege(rol, format('public.%I', t), permiso) then
@@ -425,9 +543,9 @@ begin
   select string_agg(c.relname, ', ') into faltan
   from pg_class c
   where c.relnamespace = 'public'::regnamespace and c.relkind = 'r'
-    and (has_table_privilege('authenticated', c.oid, 'INSERT')
-      or has_table_privilege('authenticated', c.oid, 'UPDATE')
-      or has_table_privilege('authenticated', c.oid, 'DELETE'))
+    and (has_table_privilege('mantenete_api_backend', c.oid, 'INSERT')
+      or has_table_privilege('mantenete_api_backend', c.oid, 'UPDATE')
+      or has_table_privilege('mantenete_api_backend', c.oid, 'DELETE'))
     and not exists (select from pg_trigger g where g.tgrelid = c.oid and g.tgname = 'frenar_si_suspendido');
   if faltan is not null then raise exception 'FALLA: tablas sin el disparador frenar_si_suspendido: %', faltan; end if;
 end $$;
