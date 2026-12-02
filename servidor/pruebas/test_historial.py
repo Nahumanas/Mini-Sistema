@@ -140,7 +140,7 @@ def test_cada_duenio_ve_solo_lo_suyo_y_nadie_lo_cambia(cliente):
 
     def como(email: str, consulta: str, error: bool = False) -> str:
         uid = _sql(f"select id from auth.users where email = '{email}'")
-        sql = (f"begin; set local role authenticated; select set_config('request.jwt.claim.sub', '{uid}', true); "
+        sql = (f"begin; set local role mantenete_api_backend; select set_config('request.jwt.claim.sub', '{uid}', true); "
                f"{consulta}; commit;")
         return _sql_error(sql) if error else _sql(sql).splitlines()[-1]
 

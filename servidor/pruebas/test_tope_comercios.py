@@ -58,9 +58,10 @@ def test_un_dueno_no_se_sube_el_tope_solo(cliente):
 
 
 def _como_jefe_en_la_base(usuario_id: str):
-    """Conectado a la base como el navegador del jefe (rol authenticated + su usuario), sin pasar por la API."""
+    """Conectado a la base con el rol de la API + el usuario, salteando los controles de la API (el navegador ya no
+    escribe nada desde la migración 20261202000000: esto prueba que la base frena igual)."""
     con = psycopg.connect(f"dbname={BASE}", autocommit=False)
-    con.execute("set role authenticated")
+    con.execute("set role mantenete_api_backend")
     con.execute("select set_config('request.jwt.claim.sub', %s, false)", (usuario_id,))
     con.commit()  # si no, el primer rollback de la prueba también borra el set_config
     return con

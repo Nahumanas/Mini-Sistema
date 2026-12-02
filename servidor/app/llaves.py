@@ -1,12 +1,14 @@
 """Las llaves del cifrado del lado de la API: leerlas de la base, abrirlas y la llave de sesión de cada pedido."""
 
+import secrets
 from datetime import UTC, datetime
 
 from fastapi import Depends, Header, HTTPException
 from psycopg import Connection
 
-from . import cifrado
+from . import cifrado, pin
 from .autenticacion import Usuario, usuario_actual
+from .base import como_usuario
 from .cifrado import ClaveIncorrecta, Llave
 from .cuenta_suspendida import frenar_empleado
 
@@ -52,6 +54,22 @@ def sin_cambios(con: Connection, ficha: dict) -> None:
     ).fetchone()
     if ahora is None or ahora["pin_huella"] != ficha["pin_huella"] or ahora["clave_pin"] != ficha["clave_pin"]:
         raise HTTPException(409, "Se cambió el PIN desde otra compu mientras tanto. Probá de nuevo.")
+
+
+def renovar_huella(usuario: Usuario, ficha: dict, pin_correcto: str) -> None:
+    """Si la huella del PIN es vieja (sin pimienta), la cambia por una nueva con pimienta. Se llama justo después
+    de comprobar el PIN, que es el único momento en que la API lo tiene. Si otra compu cambió el PIN mientras
+    tanto, no pisa nada (el where pide la huella vieja). La clave cifrada del dueño no se toca."""
+    if not pin.hay_que_renovar(ficha["pin_huella"]):
+        return
+    sal = secrets.token_hex(16)
+    nueva = pin.huella(pin_correcto, sal)
+    with como_usuario(usuario) as con:
+        con.execute(
+            "update public.duenos set pin_sal = %s, pin_huella = %s where id = %s and pin_huella = %s",
+            (sal, nueva, ficha["id"], ficha["pin_huella"]),
+        )
+    ficha["pin_sal"], ficha["pin_huella"] = sal, nueva
 
 
 def abrir_dueno_con_pin(ficha: dict, pin: str) -> bytes:

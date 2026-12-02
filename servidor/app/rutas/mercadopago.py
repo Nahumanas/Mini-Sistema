@@ -259,7 +259,10 @@ def revisar_cobro(usuario: Usuario, llave: Llave, comercio_id: int, cobro_id: in
         if fila is None:  # otra compu lo resolvió primero
             return revisar_cobro(usuario, llave, comercio_id, cobro_id, tareas)
         return _cobro_para_la_pagina(fila)
-    if str(orden.get("external_reference", "")) != str(cobro["referencia"]):
+    # La orden tiene que ser la de ESTE cobro (su número, si Mercado Pago lo manda, y su referencia). Además la base
+    # no deja que dos cobros usen la misma orden ni que un cobro resuelto vuelva a esperar (migración 20261202000000).
+    otra_orden = orden.get("id") is not None and str(orden["id"]) != str(cobro["orden_mp"])
+    if otra_orden or str(orden.get("external_reference", "")) != str(cobro["referencia"]):
         print(f"Mercado Pago: la orden {cobro['orden_mp']} no es de este cobro", flush=True)
         raise HTTPException(409, "Mercado Pago devolvió una orden que no es de este cobro. Avisale a Nahuel.")
 

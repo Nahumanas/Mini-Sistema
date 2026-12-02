@@ -452,12 +452,13 @@ def test_anular_una_venta_sin_factura_sigue_igual(cliente, afip):
 
 
 def test_el_navegador_no_puede_escribir_facturas(cliente, afip):
-    """Con la sesión del jefe en el navegador (Data API) se pueden LEER las facturas, pero no inventarlas."""
+    """Ni con el rol de la API, directo en la base, se pueden inventar facturas (solo leerlas). El navegador ya no
+    puede ni leerlas (migración 20261202000000)."""
     ana, cid, producto, pv = _kiosco_con_facturacion(cliente, "ana.navegador@gmail.com")
     venta = _vender(cliente, ana, cid, producto)
     factura = cliente.post(f"/ventas/{venta['id']}/facturar", headers=ana).json()
     uid = _sql("select id from auth.users where email = 'ana.navegador@gmail.com'")
-    como_ana = f"set role authenticated; set request.jwt.claim.sub = '{uid}';"
+    como_ana = f"set role mantenete_api_backend; set request.jwt.claim.sub = '{uid}';"
     for intento in (f"update public.facturas set cae = '11111111111111' where id = {factura['id']}",
                     f"delete from public.facturas where id = {factura['id']}",
                     f"insert into public.facturas_items (comercio_id, factura_id, cantidad, sobre) values ({cid}, {factura['id']}, 1, 'x')"):
@@ -467,7 +468,7 @@ def test_el_navegador_no_puede_escribir_facturas(cliente, afip):
     # Otro dueño ni la ve
     crear_usuario("beto.navegador@gmail.com")
     beto = _sql("select id from auth.users where email = 'beto.navegador@gmail.com'")
-    assert _sql(f"set role authenticated; set request.jwt.claim.sub = '{beto}'; select count(*) from public.facturas") == "0"
+    assert _sql(f"set role mantenete_api_backend; set request.jwt.claim.sub = '{beto}'; select count(*) from public.facturas") == "0"
 
 
 def test_probar_la_conexion(cliente, afip):

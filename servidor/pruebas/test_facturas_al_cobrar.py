@@ -80,7 +80,7 @@ def test_el_interruptor_es_del_jefe_y_el_navegador_no_lo_puede_cambiar(cliente, 
     assert cliente.put(f"/comercios/{cid}/facturacion/al-cobrar", json={"activa": False}, headers=martina).status_code == 403
     # Con la sesión del jefe en el navegador (Data API) se editan los datos fiscales, pero el interruptor no
     uid = _sql("select id from auth.users where email = 'ana.interruptor@gmail.com'")
-    como_ana = f"set role authenticated; set request.jwt.claim.sub = '{uid}';"
+    como_ana = f"set role mantenete_api_backend; set request.jwt.claim.sub = '{uid}';"
     _negado(como_ana + f"update public.datos_fiscales set facturar_al_cobrar = false where comercio_id = {cid}")
     _sql(como_ana + f"update public.datos_fiscales set domicilio = 'Otra calle 123' where comercio_id = {cid}")
     # Otro dueño no lo prende en un comercio ajeno
@@ -426,7 +426,7 @@ def test_el_rol_del_trabajador_no_lee_ni_escribe_ninguna_tabla(cliente, afip):
     assert _sql(como_trabajador + "select count(*) from privado.trabajador_tomar(0)") in ("0", "1")
     # Y nadie con sesión de usuario (el navegador) puede usar las funciones del trabajador
     uid = _sql("select id from auth.users where email = 'ana.rol.trabajador@gmail.com'")
-    _negado(f"set role authenticated; set request.jwt.claim.sub = '{uid}'; select * from privado.trabajador_tomar(10)")
+    _negado(f"set role mantenete_api_backend; set request.jwt.claim.sub = '{uid}'; select * from privado.trabajador_tomar(10)")
 
 
 # ---------------------------------------------------------------- prueba de carga (contra el ARCA de mentira)

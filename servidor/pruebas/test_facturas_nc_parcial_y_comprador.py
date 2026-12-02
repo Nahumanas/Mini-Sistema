@@ -160,7 +160,7 @@ def test_la_base_tampoco_deja_devolver_de_mas(cliente, afip):
         p = {"comercio_id": cid, "venta_id": factura["ventaId"], "tipo": "nota_credito_c", "cbte_tipo": 13,
              "asociada_id": factura["id"], "imp_total": total, "imp_neto": total}
         items = [{"producto_id": producto["id"], "cantidad": cantidad, "sobre": sobre, "item_origen_id": item}]
-        return (f"set role authenticated; set request.jwt.claim.sub = '{uid}'; "
+        return (f"set role mantenete_api_backend; set request.jwt.claim.sub = '{uid}'; "
                 f"select id from privado.factura_nueva('{json.dumps(p)}'::jsonb, '{json.dumps(items)}'::jsonb)")
 
     def frena(consulta: str) -> bool:

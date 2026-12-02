@@ -247,10 +247,11 @@ def test_una_factura_sin_respuesta_de_arca_frena_la_devolucion(cliente, afip):
 # ---------------------------------------------------------------- que no se cambie ni se cruce
 
 def _como_jefe(email: str, sql: str) -> subprocess.CompletedProcess:
-    """Una consulta como "authenticated" con la sesión del jefe (lo que puede hacer el navegador con la Data API)."""
+    """Una consulta directa a la base con el rol de la API (mantenete_api_backend) y la sesión del jefe: lo que frena la
+    base aunque la API se equivoque. (El navegador, authenticated, ya no puede ni eso: ver test_cerrar_data_api.py.)"""
     uid = _sql(f"select usuario_id from public.duenos where email = '{email}'")
     return subprocess.run(["psql", "-qAt", "-v", "ON_ERROR_STOP=1", "-d", BASE, "-c",
-                           f"set request.jwt.claim.sub = '{uid}'; set role authenticated; {sql}"], capture_output=True, text=True)
+                           f"set request.jwt.claim.sub = '{uid}'; set role mantenete_api_backend; {sql}"], capture_output=True, text=True)
 
 
 def test_el_registro_no_se_cambia_ni_se_borra(cliente):
