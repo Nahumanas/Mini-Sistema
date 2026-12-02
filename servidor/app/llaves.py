@@ -12,6 +12,7 @@ from .autenticacion import Usuario, usuario_actual
 from .base import como_usuario, leer
 from .cifrado import ClaveIncorrecta, Llave
 from .cuenta_suspendida import frenar_empleado
+from .permisos import solo_jefe
 
 SIN_CUENTA = "Ese Gmail todavía no tiene cuenta en Mantenete."
 VOLVER_A_PONER = "Por seguridad, volvé a poner tu PIN de jefe (o el código de empleados)."
@@ -165,4 +166,12 @@ def olvidar_versiones() -> None:
 def llave_requerida(llave: Llave | None = Depends(llave_opcional)) -> Llave:
     if llave is None:
         raise HTTPException(423, VOLVER_A_PONER)
+    return llave
+
+
+def llave_de_jefe(llave: Llave = Depends(llave_requerida)) -> Llave:
+    """Para las rutas que son solo del jefe (configurar promos, planes, la grilla...). Va en la firma de la ruta,
+    así se ve de un vistazo y no se puede olvidar en el medio del código: un empleado recibe 403 antes de tocar
+    la base. (La página ya le esconde esas pantallas, pero alguien que sabe podría llamar a la API a mano.)"""
+    solo_jefe(llave)
     return llave

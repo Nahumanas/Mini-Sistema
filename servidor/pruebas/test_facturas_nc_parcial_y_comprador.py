@@ -11,7 +11,7 @@ from decimal import Decimal
 import httpx
 import pytest
 
-from .conftest import BASE, cargar_empleado, crear_usuario
+from .conftest import BASE, cargar_empleado, crear_promo, crear_usuario
 from .test_concurrencia import a_la_vez, api  # noqa: F401 (api: la API corriendo de verdad, para pedidos a la vez)
 from .test_facturas import CUIT, DATOS, _kiosco_con_facturacion, _prender, _puntos_de_venta, _vender, afip  # noqa: F401
 from .test_parte_3 import _sql
@@ -91,6 +91,7 @@ def test_la_parcial_lleva_el_mismo_descuento_que_la_venta(cliente, afip):
     """Se vendieron $ 4.500 con $ 450 de descuento (se cobró el 90 %): devolver 1 alfajor ($ 1.500 de lista) es una
     nota de crédito por $ 1.350. Y la última, por lo que queda justo, sin centavos sueltos."""
     ana, cid, producto, pv = _kiosco_con_facturacion(cliente, "ana.descuento@gmail.com")
+    crear_promo(cliente, ana, cid, 10, productoId=producto["id"])
     venta = _vender(cliente, ana, cid, producto, cantidad=3, descuento=450)
     factura = _facturar(cliente, ana, venta["id"])
     assert factura["impTotal"] == 4050 and factura["descuento"] == 450
@@ -101,13 +102,15 @@ def test_la_parcial_lleva_el_mismo_descuento_que_la_venta(cliente, afip):
 
 
 def test_los_centavos_de_las_parciales_nunca_suman_de_mas(cliente, afip):
-    """3 x $ 33,33 con $ 10 de descuento = $ 89,99. Cada unidad devuelta, en proporción, da $ 29,996… → $ 30,00.
-    Tres notas de a una sumarían $ 90,00 (un centavo de más): la última va por lo que queda ($ 29,99)."""
+    """3 x $ 33,33 = $ 99,99 con 11 % de promo = $ 89 (la promo redondea a pesos). Cada unidad devuelta, en
+    proporción, da $ 29,666… → $ 29,67. Tres notas de a una sumarían $ 89,01 (un centavo de más): la última va por
+    lo que queda ($ 29,66)."""
     ana, cid, producto, pv = _kiosco_con_facturacion(cliente, "ana.centavos@gmail.com", precio=33.33)
-    venta = _vender(cliente, ana, cid, producto, cantidad=3, descuento=10)
+    crear_promo(cliente, ana, cid, 11, productoId=producto["id"])
+    venta = _vender(cliente, ana, cid, producto, cantidad=3, descuento=10.99)
     factura = _facturar(cliente, ana, venta["id"])
     montos = [_nota(cliente, ana, factura, r0=1).json()["impTotal"] for _ in range(3)]
-    assert montos == [30.0, 30.0, 29.99] and Decimal(str(sum(montos))).quantize(Decimal("0.01")) == Decimal("89.99")
+    assert montos == [29.67, 29.67, 29.66] and Decimal(str(sum(montos))).quantize(Decimal("0.01")) == Decimal("89.00")
 
 
 def test_la_parcial_es_del_jefe_y_de_una_factura_autorizada(cliente, afip):

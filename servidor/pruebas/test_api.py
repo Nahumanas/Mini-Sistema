@@ -3,7 +3,7 @@
 
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from .conftest import crear_usuario, token_para
+from .conftest import crear_promo, crear_usuario, token_para
 
 
 def _kiosco(cliente, ana):
@@ -53,18 +53,21 @@ def test_vender_baja_stock_y_numera(cliente):
 
     primera = cliente.post(f"/comercios/{cid}/ventas", json=venta, headers=ana).json()
     assert primera["numero"] == 1 and primera["total"] == 3000 and primera["items"][0]["costoUnitario"] == 900
+    # Con una promo 2x1 del jefe: el descuento lo calcula el servidor (la página manda lo que mostró, para comparar)
+    promo = crear_promo(cliente, ana, cid, 100, nombre="2x1", tipo="combo", cada=2, productoId=alfajor["id"])
     segunda = cliente.post(
-        f"/comercios/{cid}/ventas", json={**venta, "medioPago": "debito", "descuento": 500,
-                                          "promos": [{"nombre": "2x1", "monto": 500}]}, headers=ana
+        f"/comercios/{cid}/ventas", json={**venta, "medioPago": "debito", "descuento": 1500,
+                                          "promos": [{"nombre": "2x1", "monto": 1500}]}, headers=ana
     ).json()
-    assert segunda["numero"] == 2 and segunda["total"] == 2500 and segunda["promos"] == [{"nombre": "2x1", "monto": 500}]
+    assert segunda["numero"] == 2 and segunda["total"] == 1500 and segunda["promos"] == [{"nombre": "2x1", "monto": 1500}]
+    assert cliente.delete(f"/promos/{promo['id']}", headers=ana).status_code == 200
 
     productos = cliente.get(f"/comercios/{cid}/productos", headers=ana).json()
     assert productos[0]["stock"] == 6
     assert len(cliente.get(f"/comercios/{cid}/ventas", headers=ana).json()) == 2
 
-    # Un descuento mayor que la venta no se acepta
-    assert cliente.post(f"/comercios/{cid}/ventas", json={**venta, "descuento": 99999}, headers=ana).status_code == 422
+    # Un descuento que no sale de las promos no se acepta
+    assert cliente.post(f"/comercios/{cid}/ventas", json={**venta, "descuento": 99999}, headers=ana).status_code == 409
 
     cerrada = cliente.post(f"/comercios/{cid}/caja/cerrar", json={"efectivoContado": 7900}, headers=ana).json()
     assert cerrada["efectivoEsperado"] == 8000  # 5000 iniciales + 3000 en efectivo (la de débito no cuenta)

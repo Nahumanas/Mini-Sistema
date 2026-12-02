@@ -11,7 +11,7 @@ import pytest
 
 from app import mercadopago
 
-from .conftest import crear_usuario
+from .conftest import crear_promo, crear_usuario
 from .test_api import _kiosco
 from .test_parte_3 import _sql
 
@@ -175,6 +175,7 @@ def test_solo_el_jefe_conecta_la_cuenta(cliente, mp):
 def test_cobrar_con_qr_y_al_pagar_se_guarda_la_venta_una_sola_vez(cliente, mp):
     ana, cid, alfajor = _conectado(cliente, mp, "ana.mp.cobrar@gmail.com")
 
+    crear_promo(cliente, ana, cid, 10, nombre="Promo", productoId=alfajor["id"])
     r = cliente.post(f"/comercios/{cid}/mercadopago/cobros", json=_cobro(alfajor["id"], descuento=300,
                      promos=[{"nombre": "Promo", "monto": 300}]), headers=ana)
     assert r.status_code == 201, r.text

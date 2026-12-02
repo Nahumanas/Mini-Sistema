@@ -9,7 +9,7 @@ from ..base import como_usuario, en_viajes
 from ..cifrado import Llave
 from ..formato import a_camel
 from ..llaves import llave_requerida
-from ..permisos import es_jefe, exigir, solo_jefe
+from ..permisos import TENGO_PERSONALIZACION, es_jefe, exigir, permisos_de, solo_jefe, ve_costos
 from ..sobres import Cofre, por_nombre
 from .comercios import nombre_comparable
 from .comun import LEER_CLAVES, LEER_COMERCIO, existe
@@ -84,13 +84,19 @@ def _limpio(texto: str | None) -> str | None:
 @router.get("/comercios/{comercio_id}/productos")
 def listar(comercio_id: int, usuario: Usuario = Depends(usuario_actual), llave: Llave = Depends(llave_requerida)):
     with en_viajes(usuario) as viaje:  # todo en un solo viaje a la base
-        comercios, claves, filas = viaje(
+        comercios, claves, empleados, personalizacion, filas = viaje(
             (LEER_COMERCIO, (comercio_id,)), (LEER_CLAVES, None),
+            ("select id, comercio_id, permisos from public.empleados where comercio_id = %s and activo", (comercio_id,)),
+            (TENGO_PERSONALIZACION, None),
             ("select * from public.productos where comercio_id = %s", (comercio_id,)), terminar=True,
         )
+    comercio = existe(comercios)
     cofre = Cofre(viaje.con, llave, claves)
-    cofre.comercio_ya_leido(existe(comercios)["id"])
-    return [a_camel(f) for f in por_nombre(cofre.abrir_todas("productos", filas))]
+    cofre.comercio_ya_leido(comercio["id"])
+    productos = [a_camel(f) for f in por_nombre(cofre.abrir_todas("productos", filas))]
+    if not ve_costos(permisos_de(llave, comercio, empleados, personalizacion[0]["activa"])):
+        productos = [{**p, "costo": 0} for p in productos]  # el costo, solo para quien carga Compras o Vencimientos
+    return productos
 
 
 @router.post("/comercios/{comercio_id}/productos", status_code=201)

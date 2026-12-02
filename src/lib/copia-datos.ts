@@ -296,10 +296,10 @@ export function armarHojas(copia: Copia): Hoja[] {
       nombre: "Mermas",
       columnas: conComercio([
         { texto: "Fecha", tipo: "fechaHora" }, { texto: "Producto", ancho: 28 }, { texto: "Cantidad", tipo: "numero" }, { texto: "Motivo" },
-        { texto: "Costo unitario", tipo: "plata" }, { texto: "Costo total", tipo: "plata" },
+        { texto: "Costo unitario", tipo: "plata" }, { texto: "Costo total", tipo: "plata" }, { texto: "Lo hizo" },
       ]),
       filas: copia.retiros.map((r) =>
-        fila(r.comercioId, [r.fecha, r.nombre, r.cantidad, MOTIVOS_RETIRO[r.motivo] ?? r.motivo, r.cantidad ? redondear(r.costo / r.cantidad) : null, r.costo]),
+        fila(r.comercioId, [r.fecha, r.nombre, r.cantidad, MOTIVOS_RETIRO[r.motivo] ?? r.motivo, r.cantidad ? redondear(r.costo / r.cantidad) : null, r.costo, r.hechoPorNombre ?? null]),
       ),
     },
     {

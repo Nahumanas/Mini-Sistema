@@ -9,12 +9,13 @@ from uuid import UUID
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 
-from .. import avisos, trabajador
+from .. import avisos, descuentos, trabajador
 from ..autenticacion import Usuario, usuario_actual
 from ..base import como_usuario, en_viajes
 from ..cifrado import Llave
 from ..formato import ARGENTINA, a_camel
 from ..llaves import llave_requerida
+from ..permisos import TENGO_PERSONALIZACION, permisos_de, sin_permiso
 from ..sobres import CENTAVOS, Cofre
 from . import facturas
 from .comun import HOY_ARGENTINA, LEER_CLAVES, LEER_COMERCIO, existe as _existe, insertar_ajuste
@@ -36,7 +37,9 @@ class CobroNuevo(BaseModel):
     """Lo que la Caja manda para cobrar con el QR de Mercado Pago: como una venta, sin el medio de pago."""
     items: list[Item] = Field(min_length=1, max_length=500)
     vendidoPor: str = Field(min_length=1, max_length=100)
-    descuento: float = Field(default=0, ge=0)
+    # Lo que mostró la Caja: solo se usa para comparar con la cuenta del servidor (ver descuentos.py).
+    # Puede venir apenas negativo (la Caja redondea a pesos: 99,99 → 100 da -0,01).
+    descuento: float = Field(default=0, ge=-1)
     promos: list[PromoAplicada] = Field(default_factory=list, max_length=50)
 
 
@@ -44,8 +47,9 @@ class NuevaVenta(BaseModel):
     items: list[Item] = Field(min_length=1, max_length=500)
     medioPago: Literal["efectivo", "debito", "credito", "transferencia", "mercadopago"]
     vendidoPor: str = Field(min_length=1, max_length=100)
-    # Las promos las calcula la Caja (lib/promos.ts); acá se controla que el descuento tenga sentido.
-    descuento: float = Field(default=0, ge=0)
+    # Las promos las calcula la Caja (lib/promos.ts) para mostrarlas, y el servidor las vuelve a calcular con las
+    # promos de la base (descuentos.py): si no coinciden no se cobra, y lo que se guarda es la cuenta del servidor.
+    descuento: float = Field(default=0, ge=-1)
     promos: list[PromoAplicada] = Field(default_factory=list, max_length=50)
     # Un número único que inventa la página para cada venta (modo sin conexión): si la misma venta llega
     # dos veces (se cortó internet justo después de mandarla), la segunda no se guarda.
@@ -186,9 +190,10 @@ def registrar(comercio_id: int, venta: NuevaVenta, tareas: BackgroundTasks, resp
     ya_detalle = ((_DETALLE.format(f"in ({_YA_ESTABA.replace('*', 'id')})"), (comercio_id, venta.idCliente)) if venta.idCliente
                   else ("select null where false", None))
     with en_viajes(usuario, llave, "venta") as viaje:
-        comercios, claves, ya_estaba, detalle_ya, cajas, filas, fichas, fiscales = viaje(
+        comercios, claves, ya_estaba, detalle_ya, cajas, filas, fichas, fiscales, promos = viaje(
             (_TRABAR_COMERCIO, (comercio_id,)), (LEER_CLAVES, None), ya, ya_detalle, (_LEER_CAJA, (comercio_id,)),
             (_LEER_PRODUCTOS, (comercio_id, ids)), (avisos.FICHA, None), (facturas.LEER_FISCALES, (comercio_id,)),
+            (descuentos.LEER_PROMOS, (comercio_id,)),
         )
         comercio = _existe(comercios)
         cofre = Cofre(viaje.con, llave, claves)
@@ -199,7 +204,7 @@ def registrar(comercio_id: int, venta: NuevaVenta, tareas: BackgroundTasks, resp
         if not cajas:
             raise HTTPException(409, "La caja está cerrada. Abrila para poder cobrar.")
         productos = abrir_productos(cofre, filas, ids)
-        preparada = preparar(cofre, comercio_id, productos, venta)
+        preparada = preparar(cofre, comercio, productos, venta, promos, venta.medioPago)
         return guardar(viaje, cofre, comercio, cajas[0]["id"], productos, preparada.renglones, preparada.sobre,
                        venta.medioPago, venta.vendidoPor, fichas, tareas, usuario.email, id_cliente=venta.idCliente,
                        fiscales=fiscales)
@@ -219,14 +224,21 @@ class Preparada:
     total: Decimal
 
 
-def preparar(cofre: Cofre, comercio_id: int, productos: dict[int, dict], venta: "NuevaVenta | CobroNuevo") -> Preparada:
-    """Las cuentas de una venta con los precios de la base, ya cifradas para guardarlas."""
-    subtotal = sum(Decimal(str(i.cantidad)) * productos[i.productoId]["precio_venta"] for i in venta.items)
-    subtotal = subtotal.quantize(CENTAVOS, rounding=ROUND_HALF_UP)
-    descuento = Decimal(str(venta.descuento))
-    if descuento > subtotal:
-        raise HTTPException(422, "El descuento no puede ser mayor que el total de la venta.")
-    promos = [p.model_dump() for p in venta.promos if p.monto > 0]
+def preparar(cofre: Cofre, comercio: dict, productos: dict[int, dict], venta: "NuevaVenta | CobroNuevo",
+             filas_promos: list[dict], medio: str) -> Preparada:
+    """Las cuentas de una venta con los precios y las promos de la base, ya cifradas para guardarlas.
+    El descuento y las promos que manda la página NO se guardan: solo se comparan con la cuenta del servidor
+    (si no coinciden, 409). Así nadie puede inventar una promo mandando la venta a mano."""
+    comercio_id = comercio["id"]
+    cuenta = descuentos.calcular(
+        cofre.abrir_todas("promos", filas_promos),
+        [{"producto_id": i.productoId, "categoria": productos[i.productoId]["categoria"], "cantidad": Decimal(str(i.cantidad)),
+          "precio_unitario": productos[i.productoId]["precio_venta"]} for i in venta.items],
+        medio, comercio["combinar_promos"])
+    descuentos.exigir_que_coincida(venta.descuento, cuenta)
+    subtotal = cuenta.subtotal.quantize(CENTAVOS, rounding=ROUND_HALF_UP)
+    descuento = subtotal - cuenta.total
+    promos = cuenta.aplicadas
     renglones = []
     for item in venta.items:
         p = productos[item.productoId]
@@ -234,8 +246,8 @@ def preparar(cofre: Cofre, comercio_id: int, productos: dict[int, dict], venta: 
             "ventas_detalle", comercio_id, {"nombre": p["nombre"], "categoria": p["categoria"],
                                             "precio_unitario": p["precio_venta"], "costo_unitario": p["costo"]})})
     sobre = cofre.cerrar("ventas", comercio_id, {"subtotal": subtotal, "descuento": descuento,
-                                                 "total": subtotal - descuento, "promos": promos, "diferencias": []})
-    return Preparada(renglones=renglones, sobre=sobre, total=subtotal - descuento)
+                                                 "total": cuenta.total, "promos": promos, "diferencias": []})
+    return Preparada(renglones=renglones, sobre=sobre, total=cuenta.total)
 
 
 def guardar(viaje, cofre: Cofre, comercio: dict, caja_id: int, productos: dict[int, dict], renglones: list[dict],
@@ -301,19 +313,27 @@ def _de_json(fila: dict) -> dict:
 @router.get("/comercios/{comercio_id}/ventas")
 def listar(comercio_id: int, desde: date | None = None, hasta: date | None = None,
            usuario: Usuario = Depends(usuario_actual), llave: Llave = Depends(llave_requerida)):
-    """Las ventas entre dos fechas (hora argentina). Sin fechas: las de hoy. Todo en un solo viaje a la base."""
+    """Las ventas entre dos fechas (hora argentina). Sin fechas: las de hoy. Todo en un solo viaje a la base.
+    Es el historial del comercio (lo usan Panel del día y Reportes): un empleado sin "Panel del día" recibe 403.
+    Los permisos se leen en el MISMO viaje (y con el mismo rol) que las ventas, así no suma otro viaje."""
     entre = f"""comercio_id = %(c)s and (fecha at time zone 'America/Argentina/Buenos_Aires')::date
                 between coalesce(%(desde)s, {HOY_ARGENTINA}) and coalesce(%(hasta)s, {HOY_ARGENTINA})"""
     datos = {"c": comercio_id, "desde": desde, "hasta": hasta}
     with en_viajes(usuario) as viaje:
-        comercios, claves, ventas, detalle = viaje(
+        comercios, claves, empleados, personalizacion, ventas, detalle = viaje(
             (LEER_COMERCIO, (comercio_id,)), (LEER_CLAVES, None),
+            ("select id, comercio_id, permisos from public.empleados where comercio_id = %s and activo", (comercio_id,)),
+            (TENGO_PERSONALIZACION, None),
             (f"select * from public.ventas where {entre} order by fecha", datos),
             (_DETALLE.format(f"in (select id from public.ventas where {entre})"), datos),
             terminar=True,
         )
+    comercio = _existe(comercios)
     cofre = Cofre(viaje.con, llave, claves)
-    cofre.comercio_ya_leido(_existe(comercios)["id"])
+    cofre.comercio_ya_leido(comercio["id"])
+    tiene = permisos_de(llave, comercio, empleados, personalizacion[0]["activa"])
+    if tiene is not None and "panel_del_dia" not in tiene:
+        raise sin_permiso("panel_del_dia")
     return armar_items(cofre, cofre.abrir_todas("ventas", ventas), detalle)
 
 
@@ -357,12 +377,13 @@ def sincronizar(comercio_id: int, lote: LoteSinConexion, usuario: Usuario = Depe
     resultados, tocados = [], set()
     with como_usuario(usuario, llave, "venta") as con:
         cofre = Cofre(con, llave)
-        cofre.comercio(comercio_id, bloquear=True)  # de a una por comercio, como registrar()
+        comercio = cofre.comercio(comercio_id, bloquear=True)  # de a una por comercio, como registrar()
         fiscales = con.execute(facturas.LEER_FISCALES, (comercio_id,)).fetchall()
+        promos = cofre.abrir_todas("promos", con.execute(descuentos.LEER_PROMOS, (comercio_id,)).fetchall())
         for v in sorted(lote.ventas, key=lambda v: _utc(v.cobradaEn)):
             try:
                 with con.transaction():  # adentro de otra transacción, esto es un SAVEPOINT
-                    resultados.append(_guardar_sin_conexion(con, cofre, comercio_id, v, fiscales))
+                    resultados.append(_guardar_sin_conexion(con, cofre, comercio, v, fiscales, promos))
                     tocados.update(i.productoId for i in v.items)
             except HTTPException as error:
                 resultados.append({"idCliente": str(v.idCliente), "estado": "rechazada", "motivo": error.detail})
@@ -380,7 +401,9 @@ def _utc(momento: datetime) -> datetime:
     return momento.replace(tzinfo=UTC) if momento.tzinfo is None else momento.astimezone(UTC)
 
 
-def _guardar_sin_conexion(con, cofre: Cofre, comercio_id: int, v: VentaSinConexion, fiscales: list[dict] | None = None) -> dict:
+def _guardar_sin_conexion(con, cofre: Cofre, comercio: dict, v: VentaSinConexion, fiscales: list[dict] | None = None,
+                          promos: list[dict] | None = None) -> dict:
+    comercio_id = comercio["id"]
     # 1) ¿Ya llegó antes? (con el comercio trabado, nadie más la puede estar guardando ahora)
     ya = con.execute(_YA_ESTABA, (comercio_id, v.idCliente)).fetchone()
     if ya:
@@ -413,6 +436,19 @@ def _guardar_sin_conexion(con, cofre: Cofre, comercio_id: int, v: VentaSinConexi
         for i in v.items
         if i.productoId in productos and Decimal(str(i.precioCobrado)).quantize(CENTAVOS) != productos[i.productoId]["precio_venta"]
     ]
+    # El descuento: la plata ya se cobró, así que se guarda lo que se cobró de verdad. Pero si no es lo que dan
+    # las promos de la base (con los precios que se cobraron), la venta queda para que el jefe la mire, y no se
+    # guardan los nombres de promo que mandó la compu como si fueran ciertos.
+    cuenta = descuentos.calcular(
+        promos or [],
+        [{"producto_id": i.productoId, "cantidad": Decimal(str(i.cantidad)), "precio_unitario": Decimal(str(i.precioCobrado)),
+          "categoria": productos[i.productoId]["categoria"] if i.productoId in productos else None} for i in v.items],
+        "efectivo", comercio["combinar_promos"])
+    promos_guardadas = cuenta.aplicadas
+    if not descuentos.coincide(descuento, cuenta):
+        diferencias.append({"descuento": str(descuento), "segunPromos": str(cuenta.descuento),
+                            "promosDeLaCompu": [p.model_dump() for p in v.promos if p.monto > 0]})
+        promos_guardadas = [{"nombre": "Descuento que no coincide con las promos", "monto": float(descuento)}] if descuento > 0 else []
     revisar = revisar or bool(diferencias) or any(i.productoId not in productos for i in v.items)
 
     # 5) La venta (número nuevo, como siempre), su detalle y la RESTA de stock y de tandas: la misma consulta
@@ -431,7 +467,7 @@ def _guardar_sin_conexion(con, cofre: Cofre, comercio_id: int, v: VentaSinConexi
         "comercio": comercio_id, "caja": caja["id"], "medio": "efectivo", "por": v.vendidoPor.strip(),
         "sobre": cofre.cerrar("ventas", comercio_id, {
             "subtotal": subtotal, "descuento": descuento, "total": subtotal - descuento,
-            "promos": [p.model_dump() for p in v.promos if p.monto > 0], "diferencias": diferencias,
+            "promos": promos_guardadas, "diferencias": diferencias,
         }),
         "detalle": json.dumps(renglones), "avisar": False, "id_cliente": v.idCliente, "origen": "sin_conexion",
         "fecha": cuando, "cobrada_en": cobrada, "dispositivo": v.dispositivo, "revisar": revisar,

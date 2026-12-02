@@ -9,13 +9,13 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from .. import gimnasio as g
-from .. import trabajador
+from .. import descuentos, trabajador
 from ..autenticacion import Usuario, usuario_actual
 from ..base import como_usuario
 from ..cifrado import Llave
 from ..formato import a_camel
-from ..llaves import llave_requerida
-from ..permisos import exigir
+from ..llaves import llave_de_jefe, llave_requerida
+from ..permisos import es_jefe, exigir
 from ..sobres import Cofre
 from .clases import Cambios, DatosClase, cancelar_las_que_vienen, plan_de, reglas_de, revisar_disciplina
 from . import facturas
@@ -187,7 +187,7 @@ def reactivar_socio(socio_id: int, usuario: Usuario = Depends(usuario_actual), l
 
 @router.post("/comercios/{comercio_id}/socios/importar")
 def importar_socios(comercio_id: int, datos: Importacion, usuario: Usuario = Depends(usuario_actual),
-                    llave: Llave = Depends(llave_requerida)):
+                    llave: Llave = Depends(llave_de_jefe)):
     """El Excel de socios, todo o nada. Si el DNI ya está, se actualizan sus datos (sin borrar lo que venga
     vacío). Si trae plan y vencimiento, se le cargan las clases de un mes de ese plan."""
     with como_usuario(usuario, llave, "importar") as con:
@@ -237,10 +237,14 @@ def importar_socios(comercio_id: int, datos: Importacion, usuario: Usuario = Dep
 def cobrar_cuota(comercio_id: int, datos: NuevaCuota, usuario: Usuario = Depends(usuario_actual),
                  llave: Llave = Depends(llave_requerida)):
     """La cuota entra a la caja abierta como una venta (suma en el arqueo y en el cierre), y el socio queda
-    con el plan, el vencimiento y las clases nuevas. Todo junto o nada."""
+    con el plan, el vencimiento y las clases nuevas. Todo junto o nada.
+
+    El empleado cobra el precio del plan con las promos (las calcula el servidor) y el vencimiento sale de las
+    reglas del gimnasio: lo que mande la página en esos dos campos no cuenta. Cambiar el monto o la fecha a mano
+    es solo del jefe (la pantalla se lo muestra solo a él, pero alguien podría llamar a la API a mano)."""
     with como_usuario(usuario, llave, "cuota") as con:
         cofre = Cofre(con, llave)
-        cofre.comercio(comercio_id, bloquear=True)
+        comercio = cofre.comercio(comercio_id, bloquear=True)
         caja = con.execute(
             """select id, (abierta at time zone 'America/Argentina/Buenos_Aires')::date as dia
                from public.cajas where comercio_id = %s and cerrada is null""",
@@ -265,9 +269,20 @@ def cobrar_cuota(comercio_id: int, datos: NuevaCuota, usuario: Usuario = Depends
         c = g.calcular_cuota(reglas_de(con, comercio_id), plan, socio, plan_de(con, cofre, socio["plan_id"]), g.hoy())
 
         precio = plan["precio"]
-        monto = Decimal(str(datos.monto))
+        # Las promos de las cuotas: las de la categoría "Cuotas" y las del medio de pago (como la pantalla)
+        cuenta = descuentos.calcular(
+            cofre.abrir_todas("promos", con.execute(descuentos.LEER_PROMOS, (comercio_id,)).fetchall()),
+            [{"producto_id": -plan["id"], "categoria": "Cuotas", "cantidad": Decimal(1), "precio_unitario": precio}],
+            datos.medioPago, comercio["combinar_promos"])
+        monto = Decimal(str(datos.monto)).quantize(Decimal("0.01"))
+        vence = datos.vence
+        if not es_jefe(llave):
+            if abs(monto - cuenta.total) > descuentos.TOLERANCIA:
+                raise HTTPException(409, descuentos.PROMOS_CAMBIARON)
+            monto, vence = cuenta.total, c["vence"]
+        promos = cuenta.aplicadas if monto == cuenta.total else []
         venta = insertar_venta(con, cofre, comercio_id, caja["id"], datos.medioPago, datos.cobradaPor.strip(),
-                               precio, max(precio - monto, Decimal(0)), monto, [])
+                               precio, max(precio - monto, Decimal(0)), monto, promos)
         insertar_detalle(con, cofre, comercio_id, venta["id"], None, 1, f"Cuota {plan['nombre']}", "Cuotas", precio, 0)
         # Si el comercio factura al cobrar: la factura de la cuota (servicios), en la misma transacción
         factura = None
@@ -281,12 +296,12 @@ def cobrar_cuota(comercio_id: int, datos: NuevaCuota, usuario: Usuario = Depends
                                          vence_antes, vence_nuevo, clases_cargadas, clases_despues, sobre)
                values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) returning *""",
             (comercio_id, socio["id"], plan["id"], venta["id"], caja["id"], venta["fecha"], datos.medioPago,
-             datos.cobradaPor.strip(), socio["vence"], datos.vence, c["clases_cargadas"], c["clases"],
+             datos.cobradaPor.strip(), socio["vence"], vence, c["clases_cargadas"], c["clases"],
              cofre.cerrar("cuotas", comercio_id, {"monto": monto})),
         ).fetchone()
         socio = con.execute(
             "update public.socios set plan_id = %s, vence = %s, clases_restantes = %s, activo = true where id = %s returning *",
-            (plan["id"], datos.vence, c["clases"], socio["id"]),
+            (plan["id"], vence, c["clases"], socio["id"]),
         ).fetchone()
         resultado = {
             "cuota": a_camel(cofre.abrir("cuotas", cuota)),
@@ -317,7 +332,7 @@ def _nombre_disciplina(con, comercio_id: int, nombre: str, sin_id: int | None = 
 
 @router.post("/comercios/{comercio_id}/disciplinas", status_code=201)
 def crear_disciplina(comercio_id: int, datos: DatosDisciplina, usuario: Usuario = Depends(usuario_actual),
-                     llave: Llave = Depends(llave_requerida)):
+                     llave: Llave = Depends(llave_de_jefe)):
     with como_usuario(usuario) as con:
         Cofre(con, llave).comercio(comercio_id, bloquear=True)
         nombre = _nombre_disciplina(con, comercio_id, datos.nombre)
@@ -329,7 +344,7 @@ def crear_disciplina(comercio_id: int, datos: DatosDisciplina, usuario: Usuario 
 
 @router.patch("/disciplinas/{disciplina_id}")
 def actualizar_disciplina(disciplina_id: int, datos: DatosDisciplina, usuario: Usuario = Depends(usuario_actual),
-                          llave: Llave = Depends(llave_requerida)):
+                          llave: Llave = Depends(llave_de_jefe)):
     with como_usuario(usuario) as con:
         d = con.execute("select comercio_id from public.disciplinas where id = %s", (disciplina_id,)).fetchone()
         if d is None:
@@ -373,7 +388,7 @@ def _insertar_plan(con, cofre: Cofre, comercio_id: int, plan: DatosPlan) -> dict
 
 
 @router.post("/comercios/{comercio_id}/planes", status_code=201)
-def crear_plan(comercio_id: int, plan: DatosPlan, usuario: Usuario = Depends(usuario_actual), llave: Llave = Depends(llave_requerida)):
+def crear_plan(comercio_id: int, plan: DatosPlan, usuario: Usuario = Depends(usuario_actual), llave: Llave = Depends(llave_de_jefe)):
     with como_usuario(usuario) as con:
         cofre = Cofre(con, llave)
         cofre.comercio(comercio_id)
@@ -381,7 +396,7 @@ def crear_plan(comercio_id: int, plan: DatosPlan, usuario: Usuario = Depends(usu
 
 
 @router.put("/planes/{plan_id}")
-def guardar_plan(plan_id: int, plan: DatosPlan, usuario: Usuario = Depends(usuario_actual), llave: Llave = Depends(llave_requerida)):
+def guardar_plan(plan_id: int, plan: DatosPlan, usuario: Usuario = Depends(usuario_actual), llave: Llave = Depends(llave_de_jefe)):
     """Los socios que ya tienen el plan lo siguen teniendo (también si se deja de ofrecer)."""
     with como_usuario(usuario) as con:
         cofre = Cofre(con, llave)
@@ -400,7 +415,7 @@ def guardar_plan(plan_id: int, plan: DatosPlan, usuario: Usuario = Depends(usuar
 
 @router.put("/comercios/{comercio_id}/reglas-gimnasio")
 def guardar_reglas(comercio_id: int, reglas: Reglas, usuario: Usuario = Depends(usuario_actual),
-                   llave: Llave = Depends(llave_requerida)):
+                   llave: Llave = Depends(llave_de_jefe)):
     with como_usuario(usuario) as con:
         Cofre(con, llave).comercio(comercio_id)
         fila = con.execute(
@@ -416,7 +431,7 @@ def guardar_reglas(comercio_id: int, reglas: Reglas, usuario: Usuario = Depends(
 
 @router.post("/comercios/{comercio_id}/gimnasio/ejemplo", status_code=201)
 def cargar_ejemplo(comercio_id: int, ejemplo: Ejemplo, usuario: Usuario = Depends(usuario_actual),
-                   llave: Llave = Depends(llave_requerida)):
+                   llave: Llave = Depends(llave_de_jefe)):
     """"¿Arrancás de cero?": actividades, planes, grilla y reglas de ejemplo, todo junto o nada.
     En la nube no se cargan socios ni cuotas inventadas (ensuciarían la caja y los reportes de verdad)."""
     with como_usuario(usuario) as con:

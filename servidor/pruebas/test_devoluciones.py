@@ -9,7 +9,7 @@ from decimal import Decimal
 import httpx
 import pytest
 
-from .conftest import BASE, PIN_DE_PRUEBA, cargar_empleado, crear_usuario
+from .conftest import BASE, PIN_DE_PRUEBA, cargar_empleado, crear_promo, crear_usuario
 from .test_concurrencia import a_la_vez, api  # noqa: F401 (api: la API corriendo de verdad, para pedidos a la vez)
 from .test_facturas import _kiosco_con_facturacion, _vender, afip  # noqa: F401
 from .test_parte_3 import _sql
@@ -111,11 +111,14 @@ def test_solo_el_jefe_con_motivo_y_sin_pasarse(cliente):
 
 
 def test_la_plata_lleva_el_descuento_de_la_venta_y_la_ultima_va_justa(cliente):
-    """3 x $ 33,33 con $ 10 de descuento = $ 89,99: de a una dan $ 30, $ 30 y la última lo que queda ($ 29,99)."""
+    """3 x $ 33,33 = $ 99,99 con 11 % de promo = $ 88,99 → $ 89 (la promo redondea a pesos): de a una dan
+    $ 29,67, $ 29,67 y la última lo que queda ($ 29,66)."""
     ana, cid, producto = _kiosco(cliente, "ana.devcentavos@gmail.com", precio=33.33)
-    venta = _vender(cliente, ana, cid, producto, cantidad=3, descuento=10)
+    crear_promo(cliente, ana, cid, 11, productoId=producto["id"])
+    venta = _vender(cliente, ana, cid, producto, cantidad=3, descuento=10.99)
+    assert venta["total"] == 89
     montos = [_devolver(cliente, ana, venta["id"], (0, 1, "stock")).json()["devolucion"]["monto"] for _ in range(3)]
-    assert montos == [30, 30, 29.99]
+    assert montos == [29.67, 29.67, 29.66]
 
 
 def test_otro_medio_y_la_caja_tiene_que_ser_la_de_hoy(cliente):
@@ -206,6 +209,7 @@ def test_una_venta_devuelta_entera_no_se_anula(cliente):
 
 def test_con_factura_autorizada_sale_sola_la_nota_de_credito(cliente, afip):
     ana, cid, producto, pv = _kiosco_con_facturacion(cliente, "ana.devfactura@gmail.com")
+    crear_promo(cliente, ana, cid, 10, productoId=producto["id"])
     venta = _vender(cliente, ana, cid, producto, cantidad=3, descuento=450)  # 4.050
     factura = cliente.post(f"/ventas/{venta['id']}/facturar", json={}, headers=ana).json()
     assert factura["estado"] == "autorizada"
