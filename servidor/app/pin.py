@@ -22,15 +22,18 @@ import time
 from fastapi import HTTPException
 
 from . import cifrado
+from .autenticacion import Usuario
+from .base import leer
 
 VUELTAS = 100_000  # fijo en el código: si se cambiara, ningún PIN guardado coincidiría más
 SIN_PIMIENTA = "pbkdf2_sha256"  # huellas viejas
 CON_PIMIENTA = "pbkdf2_sha256_p"
 _SAL = re.compile(r"[0-9a-f]{32}")
 _CALCULO = re.compile(r"[0-9a-f]{64}")
-INTENTOS_MAXIMOS = 5  # PIN (o código o frase) mal escrito 5 veces seguidas...
-ESPERA_SEGUNDOS = 60  # ...y se traba un minuto (además de la espera que ya pone la página)
-_fallos: dict[str, tuple[int, float]] = {}  # usuario (o usuario|lo que se prueba) → (fallos seguidos, trabado hasta)
+INTENTOS_MAXIMOS = 5  # PIN (o código o frase) mal escrito 5 veces seguidas → se traba 5, 15 o 30 minutos (en la base)
+# La traba en memoria queda solo para el DNI de las reservas web (sin cuenta ni PIN): ver revisar_traba más abajo.
+ESPERA_SEGUNDOS = 60
+_fallos: dict[str, tuple[int, float]] = {}  # "web|..." → (fallos seguidos, trabado hasta)
 
 
 def _calcular(pin: str, sal: str, esquema: str) -> str:
@@ -108,6 +111,40 @@ def validar_codigo_empleados(codigo: str, pin_jefe: str) -> None:
     if codigo == pin_jefe:
         raise HTTPException(422, "El código de empleados no puede ser igual a tu PIN de jefe.")
 
+
+# ---------------------------------------------------------------- traba del PIN, el código y la frase (en la base)
+# Migración 20261202100000. El intento se anota ANTES de comprobarlo, en la base y trabando la fila: aunque
+# lleguen 50 intentos a la vez, pasan de a uno, y del sexto en adelante ya encuentran la traba puesta.
+# (Antes vivía en la memoria de la API: se anotaba DESPUÉS de comprobar, y varios a la vez se pisaban.)
+
+def _minutos(segundos: int) -> str:
+    minutos = max(1, -(-segundos // 60))
+    return "un minuto" if minutos == 1 else f"{minutos} minutos"
+
+
+# Para mandarlo en el mismo viaje que otras consultas (leer): después, frenar_si_trabado(filas[0]["espera"]).
+ANOTAR = "select privado.intento_pin_anotar(%s) as espera"
+
+
+def intento(usuario: Usuario, clave: str, que: str = "el PIN") -> None:
+    """Anota un intento (de PIN, código o frase) justo antes de comprobarlo. 429 si está trabado.
+    clave: usuario.id para el PIN de jefe, f"{usuario.id}|frase", f"{usuario.id}|empleados={comercio}"."""
+    ((fila,),) = leer(usuario, (ANOTAR, (clave,)))  # (leer: un solo viaje a la base)
+    frenar_si_trabado(fila["espera"], que)
+
+
+def frenar_si_trabado(espera: int, que: str = "el PIN") -> None:
+    if espera:
+        raise HTTPException(429, f"Escribiste mal {que} {INTENTOS_MAXIMOS} veces seguidas. "
+                                 f"Por seguridad, esperá {_minutos(espera)} y probá de nuevo.")
+
+
+def acierto(usuario: Usuario, clave: str) -> None:
+    """Estaba bien: la cuenta de intentos (y la traba, si el último intento la había puesto) vuelve a cero."""
+    leer(usuario, ("select privado.intento_pin_correcto(%s)", (clave,)))
+
+
+# ---------------------------------------------------------------- traba en memoria (solo el DNI de reservas web)
 
 def revisar_traba(clave: str, que: str = "el PIN") -> None:
     _, hasta = _fallos.get(clave, (0, 0.0))

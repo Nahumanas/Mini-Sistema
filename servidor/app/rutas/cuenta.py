@@ -8,9 +8,10 @@ from ..autenticacion import Usuario, usuario_actual
 from ..base import como_usuario, leer
 from ..formato import a_camel
 from ..llaves import (
-    CUENTA, FICHA, SIN_CUENTA, abrir_dueno_con_pin, ficha_de, ficha_del_dueno, renovar_huella, respuesta, sin_cambios,
+    CUENTA, FICHA, SIN_CUENTA, abrir_dueno_con_pin, ficha_de, ficha_del_dueno, olvidar_versiones, renovar_huella, respuesta,
+    sin_cambios,
 )
-from ..pin import anotar_intento, coincide, huella, revisar_traba, validar_pin_nuevo
+from ..pin import ANOTAR, acierto, coincide, frenar_si_trabado, huella, intento, validar_pin_nuevo
 
 router = APIRouter(tags=["Cuenta"])
 
@@ -50,34 +51,36 @@ class CambioDePin(BaseModel):
 def verificar_pin(datos: Pin, usuario: Usuario = Depends(usuario_actual)):
     """¿Es el PIN de jefe? Si todavía no eligió uno, no hay PIN que coincida (primero tiene que elegirlo).
     Con el cifrado activado, además devuelve la llave de sesión del jefe (abre todos sus comercios)."""
-    revisar_traba(usuario.id)
-    ficha = ficha_de(leer(usuario, (FICHA, None))[0])
-    correcto = coincide(datos.pin, ficha["pin_sal"], ficha["pin_huella"])
-    anotar_intento(usuario.id, correcto)
-    if not correcto:
+    # El intento se anota ANTES de comprobar (traba en la base, ver pin.py), en el mismo viaje que la ficha
+    anotado, fichas = leer(usuario, (ANOTAR, (usuario.id,)), (FICHA, None))
+    frenar_si_trabado(anotado[0]["espera"])
+    ficha = ficha_de(fichas)
+    if not coincide(datos.pin, ficha["pin_sal"], ficha["pin_huella"]):
         return {"ok": False}
+    acierto(usuario, usuario.id)
     renovar_huella(usuario, ficha, datos.pin)  # huella vieja sin pimienta → nueva (una sola vez)
     if ficha["clave_pin"] is None:
         return {"ok": True}
-    llave = cifrado.nueva_llave(usuario.id, "jefe", dueno=abrir_dueno_con_pin(ficha, datos.pin))
+    llave = cifrado.nueva_llave(usuario.id, "jefe", dueno=abrir_dueno_con_pin(ficha, datos.pin),
+                                version=[ficha["version_llave"]])
     return {"ok": True, **respuesta(llave)}
 
 
 @router.put("/yo/pin")
 def cambiar_pin(datos: CambioDePin, usuario: Usuario = Depends(usuario_actual)):
     """Elegir el PIN de jefe (la primera vez) o cambiarlo (pide el actual).
-    Con el cifrado activado, la clave del dueño se vuelve a envolver con el PIN nuevo (los datos no se tocan)."""
-    revisar_traba(usuario.id)
+    Con el cifrado activado, la clave del dueño se vuelve a envolver con el PIN nuevo (los datos no se tocan).
+    Las llaves de jefe abiertas con el PIN viejo dejan de servir (hay que poner el nuevo)."""
     validar_pin_nuevo(datos.nuevo)
     with como_usuario(usuario) as con:
         ficha = ficha_del_dueno(con)
     if ficha["clave_pin"] is not None and ficha["pin_huella"] is None:
         raise HTTPException(409, "Tus datos están cifrados: para elegir un PIN nuevo usá tu código de recuperación.")
     if ficha["pin_huella"] is not None:
-        correcto = coincide(datos.actual, ficha["pin_sal"], ficha["pin_huella"])
-        anotar_intento(usuario.id, correcto)
-        if not correcto:
+        intento(usuario, usuario.id)
+        if not coincide(datos.actual, ficha["pin_sal"], ficha["pin_huella"]):
             raise HTTPException(403, "El PIN actual no es correcto.")
+        acierto(usuario, usuario.id)
     llaves_nuevas = None
     if ficha["clave_pin"] is not None:
         clave_dueno = abrir_dueno_con_pin(ficha, datos.actual)
@@ -91,5 +94,6 @@ def cambiar_pin(datos: CambioDePin, usuario: Usuario = Depends(usuario_actual)):
         if llaves_nuevas:
             con.execute(
                 "update public.cifrado_duenos set sal_pin = %s, clave_pin = %s where dueno_id = %s", (*llaves_nuevas, ficha["id"])
-            )
+            )  # (sube la versión de la llave: las del PIN viejo se cortan)
+    olvidar_versiones()
     return {"ok": True}

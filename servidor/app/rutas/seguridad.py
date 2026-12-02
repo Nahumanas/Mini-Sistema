@@ -28,11 +28,14 @@ from ..llaves import (
     crear_clave_comercio,
     ficha_del_dueno,
     llave_requerida,
+    olvidar_versiones,
     renovar_huella,
     respuesta,
     sin_cambios,
 )
-from ..pin import anotar_intento, coincide, huella, revisar_traba, validar_codigo_empleados, validar_pin_nuevo
+from ..pin import (
+    ANOTAR, acierto, coincide, frenar_si_trabado, huella, intento, validar_codigo_empleados, validar_pin_nuevo,
+)
 from .comercios import mismo_nombre
 from .comun import comercio_mio
 
@@ -93,17 +96,16 @@ def frase_nueva(response: Response, usuario: Usuario = Depends(usuario_actual)):
 def activar(datos: Activacion, usuario: Usuario = Depends(usuario_actual)):
     """Crea la clave del dueño (envuelta con el PIN y con la frase) y una clave para cada comercio que ya tenga."""
     cifrado.exigir_configurado()
-    revisar_traba(usuario.id)
     with como_usuario(usuario) as con:
         ficha = ficha_del_dueno(con)
     if ficha["pin_huella"] is None:
         raise HTTPException(409, "Primero elegí tu PIN de jefe.")
     if ficha["clave_pin"] is not None:
         raise HTTPException(409, "El cifrado ya está activado.")
-    correcto = coincide(datos.pin, ficha["pin_sal"], ficha["pin_huella"])
-    anotar_intento(usuario.id, correcto)
-    if not correcto:
+    intento(usuario, usuario.id)
+    if not coincide(datos.pin, ficha["pin_sal"], ficha["pin_huella"]):
         raise HTTPException(403, "El PIN de jefe no es correcto.")
+    acierto(usuario, usuario.id)
     renovar_huella(usuario, ficha, datos.pin)
     if not cifrado.frase_valida(datos.frase):
         raise HTTPException(422, "El código de recuperación no es válido: copialo tal cual te lo mostramos.")
@@ -115,30 +117,31 @@ def activar(datos: Activacion, usuario: Usuario = Depends(usuario_actual)):
     )
     with como_usuario(usuario) as con:
         sin_cambios(con, ficha)
-        con.execute(
+        version = con.execute(
             """insert into public.cifrado_duenos (dueno_id, sal_pin, clave_pin, sal_frase, clave_frase, aceptado_en)
-               values (%s, %s, %s, %s, %s, now())""",
+               values (%s, %s, %s, %s, %s, now()) returning version_llave""",
             (ficha["id"], sal_pin, clave_pin, sal_frase, clave_frase),
-        )
+        ).fetchone()["version_llave"]
         sin_clave = con.execute(
             "select id from public.comercios where id not in (select comercio_id from public.claves_comercio)"
         ).fetchall()
         for comercio in sin_clave:
             crear_clave_comercio(con, clave_dueno, comercio["id"])
-    return {"ok": True, **respuesta(cifrado.nueva_llave(usuario.id, "jefe", dueno=clave_dueno))}
+    olvidar_versiones()
+    return {"ok": True, **respuesta(cifrado.nueva_llave(usuario.id, "jefe", dueno=clave_dueno, version=[version]))}
 
 
 @router.post("/yo/pin/recuperar")
 def recuperar(datos: Recuperacion, usuario: Usuario = Depends(usuario_actual)):
     """"Me olvidé el PIN": con la frase de recuperación se abre la clave del dueño y se envuelve con un PIN nuevo."""
     traba = f"{usuario.id}|frase"
-    revisar_traba(traba, "el código de recuperación")
     validar_pin_nuevo(datos.nuevo)
     with como_usuario(usuario) as con:
         ficha = ficha_del_dueno(con)
     if ficha["clave_frase"] is None:
         raise HTTPException(409, "Tu cuenta todavía no tiene código de recuperación. Para cambiar el PIN avisale a Nahuel.")
     frase = cifrado.normalizar_frase(datos.frase)
+    intento(usuario, traba, "el código de recuperación")
     try:
         if len(frase) != cifrado.LARGO_FRASE:
             raise ClaveIncorrecta("Largo equivocado.")
@@ -146,9 +149,8 @@ def recuperar(datos: Recuperacion, usuario: Usuario = Depends(usuario_actual)):
             ficha["sal_frase"], ficha["clave_frase"], frase, cifrado.contexto_dueno(ficha["id"], "frase"), con_pimienta=False
         )
     except ClaveIncorrecta as error:
-        anotar_intento(traba, False)
         raise HTTPException(403, "El código de recuperación no es correcto. Revisá que esté igual al que anotaste.") from error
-    anotar_intento(traba, True)
+    acierto(usuario, traba)
 
     sal_pin, clave_pin = cifrado.envolver_con_secreto(clave_dueno, datos.nuevo, cifrado.contexto_dueno(ficha["id"], "pin"))
     sal = secrets.token_hex(16)
@@ -157,11 +159,13 @@ def recuperar(datos: Recuperacion, usuario: Usuario = Depends(usuario_actual)):
         con.execute(
             "update public.duenos set pin_sal = %s, pin_huella = %s where id = %s", (sal, huella(datos.nuevo, sal), ficha["id"])
         )
-        con.execute(
-            "update public.cifrado_duenos set sal_pin = %s, clave_pin = %s where dueno_id = %s", (sal_pin, clave_pin, ficha["id"])
-        )
-    anotar_intento(usuario.id, True)  # si el PIN estaba trabado por errores, se destraba
-    return {"ok": True, **respuesta(cifrado.nueva_llave(usuario.id, "jefe", dueno=clave_dueno))}
+        version = con.execute(
+            "update public.cifrado_duenos set sal_pin = %s, clave_pin = %s where dueno_id = %s returning version_llave",
+            (sal_pin, clave_pin, ficha["id"]),
+        ).fetchone()["version_llave"]  # (subió: las llaves de jefe de antes se cortan)
+    olvidar_versiones()
+    acierto(usuario, usuario.id)  # si el PIN estaba trabado por errores, se destraba
+    return {"ok": True, **respuesta(cifrado.nueva_llave(usuario.id, "jefe", dueno=clave_dueno, version=[version]))}
 
 
 @router.get("/yo/llave")
@@ -184,8 +188,8 @@ def mi_llave(llave: Llave = Depends(llave_requerida), usuario: Usuario = Depends
 @router.put("/comercios/{comercio_id}/codigo-empleados")
 def cambiar_codigo(comercio_id: int, datos: CodigoNuevo, usuario: Usuario = Depends(usuario_actual)):
     """El jefe elige (o cambia) el código de 6 números con el que entran los empleados de ese comercio.
-    Pide el PIN de jefe otra vez, aunque ya esté adentro."""
-    revisar_traba(usuario.id)
+    Pide el PIN de jefe otra vez, aunque ya esté adentro. Los empleados que ya estaban adentro con el código
+    viejo quedan afuera (la versión de la llave sube sola, ver la migración 20261202100000)."""
     with como_usuario(usuario) as con:
         comercio_mio(con, comercio_id)
         ficha = ficha_del_dueno(con)
@@ -194,10 +198,10 @@ def cambiar_codigo(comercio_id: int, datos: CodigoNuevo, usuario: Usuario = Depe
         ).fetchone()
     if ficha["clave_pin"] is None:
         raise HTTPException(409, "Primero activá el cifrado de tus datos.")
-    correcto = coincide(datos.pin, ficha["pin_sal"], ficha["pin_huella"])
-    anotar_intento(usuario.id, correcto)
-    if not correcto:
+    intento(usuario, usuario.id)
+    if not coincide(datos.pin, ficha["pin_sal"], ficha["pin_huella"]):
         raise HTTPException(403, "El PIN de jefe no es correcto.")
+    acierto(usuario, usuario.id)
     renovar_huella(usuario, ficha, datos.pin)
     validar_codigo_empleados(datos.codigo, datos.pin)
 
@@ -229,6 +233,7 @@ def cambiar_codigo(comercio_id: int, datos: CodigoNuevo, usuario: Usuario = Depe
             ).fetchone()
     if fila is None:
         raise HTTPException(409, "Se cambió algo desde otra compu mientras tanto. Probá de nuevo.")
+    olvidar_versiones()
     return {"ok": True, **a_camel(fila)}  # codigoCambiado
 
 
@@ -242,13 +247,14 @@ def llave_de_empleado(comercio_id: int, datos: Codigo, usuario: Usuario = Depend
     if not nombre and datos.empleadoId is None:
         raise HTTPException(422, "Escribí tu nombre.")
     traba = f"{usuario.id}|empleados={comercio_id}"
-    revisar_traba(traba, "el código")
-    comercio, filas, activos = leer(
+    anotado, comercio, filas, activos = leer(
         usuario,
+        (ANOTAR, (traba,)),  # el intento se anota ANTES de comprobar (traba en la base, ver pin.py)
         # De paso (en el mismo viaje): si la cuenta está suspendida, los empleados no entran
         ("select id, privado.estoy_suspendido() as suspendida from public.comercios where id = %s", (comercio_id,)),
-        ("select sal_empleado, clave_empleado from public.claves_comercio where comercio_id = %s", (comercio_id,)),
-        ("select id, nombre from public.empleados where comercio_id = %s and activo", (comercio_id,)),
+        ("select sal_empleado, clave_empleado, version_empleados from public.claves_comercio where comercio_id = %s",
+         (comercio_id,)),
+        ("select id, nombre, version_llave from public.empleados where comercio_id = %s and activo", (comercio_id,)),
     )
     if not comercio:
         raise HTTPException(404, "No existe ese comercio.")
@@ -257,6 +263,7 @@ def llave_de_empleado(comercio_id: int, datos: Codigo, usuario: Usuario = Depend
     claves = filas[0] if filas else None
     if claves is None or claves["clave_empleado"] is None:
         raise HTTPException(409, "El jefe todavía no eligió el código de empleados de este comercio.")
+    frenar_si_trabado(anotado[0]["espera"], "el código")
     try:
         if not re.fullmatch(r"\d{6}", datos.codigo):
             raise ClaveIncorrecta("No son 6 números.")
@@ -264,9 +271,8 @@ def llave_de_empleado(comercio_id: int, datos: Codigo, usuario: Usuario = Depend
             claves["sal_empleado"], claves["clave_empleado"], datos.codigo, cifrado.contexto_comercio(comercio_id, "empleado")
         )
     except ClaveIncorrecta:
-        anotar_intento(traba, False)
         return {"ok": False}
-    anotar_intento(traba, True)
+    acierto(usuario, traba)
     if nombre:
         empleado = [e for e in activos if mismo_nombre(e["nombre"], nombre)]
     else:
@@ -275,6 +281,7 @@ def llave_de_empleado(comercio_id: int, datos: Codigo, usuario: Usuario = Depend
         raise HTTPException(403, f"No hay ningún empleado llamado {nombre or 'así'} en este comercio (o el jefe lo dio de baja). "
                                  "Revisá cómo lo escribiste o pedile al jefe que te agregue en Mis comercios.")
     # La llave dice QUÉ empleado es: con eso la API sabe qué secciones le dio el jefe (permisos.py)
-    llave = cifrado.nueva_llave(usuario.id, "empleado", comercios={comercio_id: clave}, empleado=empleado[0]["id"])
+    llave = cifrado.nueva_llave(usuario.id, "empleado", comercios={comercio_id: clave}, empleado=empleado[0]["id"],
+                                version=[claves["version_empleados"], empleado[0]["version_llave"]])
     # Devuelve el nombre como lo cargó el jefe ("juan perez" → "Juan Pérez"): así queda en la caja y las ventas
-    return {"ok": True, "empleado": a_camel(empleado[0]), **respuesta(llave)}
+    return {"ok": True, "empleado": a_camel({"id": empleado[0]["id"], "nombre": empleado[0]["nombre"]}), **respuesta(llave)}
