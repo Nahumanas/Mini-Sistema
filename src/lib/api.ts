@@ -468,6 +468,7 @@ export const api = {
   crearPromo: (comercioId: number, promo: DatosPromo) => pedir<Promo>(`/comercios/${comercioId}/promos`, "POST", promo),
   actualizarPromo: (id: number, promo: DatosPromo) => pedir<Promo>(`/promos/${id}`, "PUT", promo),
   borrarPromo: (id: number) => pedir<{ ok: boolean }>(`/promos/${id}`, "DELETE"),
+  marcarRevisada: (ventaId: number) => pedir<{ ok: boolean }>(`/ventas/${ventaId}/revisada`, "POST"),
 
   // Gimnasio: socios y cuotas
   crearSocio: (comercioId: number, datos: DatosSocioApi) => pedir<Socio>(`/comercios/${comercioId}/socios`, "POST", datos),

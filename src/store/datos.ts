@@ -58,6 +58,7 @@ export type Acciones = {
   cambiarPin: (actual: string, nuevo: string, repetido: string) => Promise<void>;
   guardarPromo: (promo: Omit<Promo, "id"> & { id?: number }) => Promise<void>;
   borrarPromo: (id: number) => Promise<void>;
+  marcarRevisada: (ventaId: number) => Promise<void>; // una venta "para revisar" que el jefe ya miró
   agregarEmpleado: (comercioId: number, nombre: string) => Promise<void>;
   quitarEmpleado: (id: number) => Promise<void>;
   /** Qué secciones ve ESE empleado (null = igual que todos: las del comercio). Solo el jefe. */
@@ -483,6 +484,10 @@ export const useDatos = create<EstadoDatos>()(
 
         borrarPromo: async (id) => {
           set((s) => ({ promos: s.promos.filter((p) => p.id !== id) }));
+        },
+
+        marcarRevisada: async (ventaId) => {
+          set((s) => ({ ventas: s.ventas.map((v) => (v.id === ventaId ? { ...v, revisar: false } : v)) }));
         },
 
         agregarEmpleado: async (comercioId, nombre) => {

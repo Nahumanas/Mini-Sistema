@@ -2,16 +2,18 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, ArrowRight, BarChart3, CalendarDays, ClipboardList, CreditCard, DoorOpen, Package, Receipt, Users, Wallet } from "lucide-react";
+import { ArrowLeft, ArrowRight, BarChart3, CalendarDays, Check, ClipboardList, CreditCard, DoorOpen, Package, Receipt, TriangleAlert, Users, Wallet } from "lucide-react";
 import { cambio, conStockBajo, porDia, rango, rankingProductos, resumen, tandasVencidas, ventasEntre } from "@/lib/calculos";
 import { ddmm, diaDeLaSemana, hora, hoy, sumarDias } from "@/lib/fechas";
 import { pesos } from "@/lib/formato";
 import { plural, reglasDe, resumenSocios } from "@/lib/gimnasio";
+import { motivosParaRevisar, ventasParaRevisar } from "@/lib/para-revisar";
 import type { Comercio } from "@/lib/tipos";
 import { useComercioActivo, useSesion } from "@/store/comercio";
 import { useDatos } from "@/store/datos";
+import { useIntentar } from "@/store/interfaz";
 import { ICONO_RUBRO, RUBROS } from "../layout/Topbar";
-import { Chip, Encabezado, Kpi, Tarjeta } from "../ui/base";
+import { Boton, Chip, Encabezado, Kpi, Tarjeta } from "../ui/base";
 import { GraficoArea } from "../ui/Graficos";
 
 const ATAJOS = [
@@ -76,19 +78,20 @@ function useUltimos30(comercioIds: number[]) {
 
 /** Cuántos avisos tiene un comercio: stock bajo, mercadería vencida y (en un gimnasio) cómo están las cuotas. */
 function useEstadoComercio(comercio: Comercio) {
-  const { productos, lotes, socios, planes, reglasGimnasio } = useDatos();
+  const { productos, lotes, socios, planes, reglasGimnasio, ventas } = useDatos();
   const bajo = conStockBajo(productos.filter((p) => p.comercioId === comercio.id)).length;
+  const paraRevisar = ventasParaRevisar(ventas, comercio.id).length;
   const vencidas = tandasVencidas(lotes, comercio.id).reduce((s, l) => s + l.cantidad, 0);
   const gimnasio = comercio.rubro === "gimnasio" ? resumenSocios(socios, planes, comercio.id, hoy(), reglasDe(reglasGimnasio, comercio.id).diasAviso) : null;
   const vencenHoy = gimnasio ? socios.filter((s) => s.comercioId === comercio.id && s.activo && s.vence === hoy()).length : 0;
-  return { bajo, vencidas, gimnasio, vencenHoy };
+  return { bajo, vencidas, gimnasio, vencenHoy, paraRevisar };
 }
 
 /** Las insignias de los avisos de un comercio. Cada una lleva a su pantalla. */
 function Insignias({ comercio, corto = false }: { comercio: Comercio; corto?: boolean }) {
   const router = useRouter();
   const elegir = useSesion((s) => s.elegir);
-  const { bajo, vencidas, gimnasio, vencenHoy } = useEstadoComercio(comercio);
+  const { bajo, vencidas, gimnasio, vencenHoy, paraRevisar } = useEstadoComercio(comercio);
   const irA = (ruta: string) => {
     elegir(comercio.id);
     router.push(ruta);
@@ -122,14 +125,19 @@ function Insignias({ comercio, corto = false }: { comercio: Comercio; corto?: bo
           <Chip tono="rojo">{vencidas} {corto ? "vencidas" : "unidades vencidas para retirar"}</Chip>
         </button>
       )}
+      {paraRevisar > 0 && (
+        <button onClick={() => irA("/inicio")}>
+          <Chip tono="rojo">{corto ? `${paraRevisar} para revisar` : plural(paraRevisar, "venta para revisar", "ventas para revisar")}</Chip>
+        </button>
+      )}
     </>
   );
 }
 
 /** Los avisos sueltos (en las tarjetas de "Todos mis comercios"). */
 function Alertas({ comercio }: { comercio: Comercio }) {
-  const { bajo, vencidas, gimnasio } = useEstadoComercio(comercio);
-  if (!bajo && !vencidas && !gimnasio?.activos) return null;
+  const { bajo, vencidas, gimnasio, paraRevisar } = useEstadoComercio(comercio);
+  if (!bajo && !vencidas && !gimnasio?.activos && !paraRevisar) return null;
   return (
     <div className="relative z-10 flex flex-wrap gap-2">
       <Insignias comercio={comercio} />
@@ -139,8 +147,8 @@ function Alertas({ comercio }: { comercio: Comercio }) {
 
 /** La cuarta tarjeta del tablero: en un gimnasio, los socios; en los demás, lo que hay que reponer. */
 function TarjetaEstado({ comercio }: { comercio: Comercio }) {
-  const { bajo, vencidas, gimnasio } = useEstadoComercio(comercio);
-  const conAvisos = bajo > 0 || vencidas > 0 || (gimnasio?.activos ?? 0) > 0;
+  const { bajo, vencidas, gimnasio, paraRevisar } = useEstadoComercio(comercio);
+  const conAvisos = bajo > 0 || vencidas > 0 || paraRevisar > 0 || (gimnasio?.activos ?? 0) > 0;
   const insignias = conAvisos ? <Insignias comercio={comercio} corto /> : undefined;
   if (gimnasio) {
     return (
@@ -303,6 +311,8 @@ function VistaComercio({ comercio }: { comercio: Comercio }) {
         <TarjetaEstado comercio={comercio} />
       </div>
 
+      <ParaRevisar comercio={comercio} />
+
       <div className="grid gap-6 lg:grid-cols-3">
         <Tarjeta titulo="Ventas de los últimos 30 días" className="lg:col-span-2">
           <GraficoArea datos={ultimos30} x="dia" y="total" />
@@ -327,5 +337,52 @@ function VistaComercio({ comercio }: { comercio: Comercio }) {
         </Tarjeta>
       </div>
     </div>
+  );
+}
+
+/**
+ * Las ventas cobradas sin internet que no cuadraron (otro precio, otro descuento, la hora): la plata ya entró,
+ * así que se guardaron igual, pero el jefe las tiene que mirar. Al tocar "Ya la revisé" dejan de aparecer.
+ * No cambia la plata ni el stock (si hubo un error, se corrige con un ajuste en Cajas anteriores).
+ */
+function ParaRevisar({ comercio }: { comercio: Comercio }) {
+  const ventas = useDatos((s) => s.ventas);
+  const marcarRevisada = useDatos((s) => s.marcarRevisada);
+  const { intentar, enviando } = useIntentar();
+  const lista = ventasParaRevisar(ventas, comercio.id);
+  if (!lista.length) return null;
+  return (
+    <Tarjeta
+      titulo={
+        <span className="inline-flex items-center gap-2">
+          <TriangleAlert className="size-4 text-peligro" strokeWidth={1.75} />
+          {plural(lista.length, "venta para revisar", "ventas para revisar")}
+        </span>
+      }
+    >
+      <p className="mb-4 text-sm text-texto-suave">
+        Se cobraron sin internet y algo no cuadró. La plata ya está en la caja, así que se guardaron igual. Si hubo un error, corregilo con un ajuste en Cajas anteriores.
+      </p>
+      <ul className="flex flex-col divide-y divide-borde">
+        {lista.map((v) => (
+          <li key={v.id} className="flex flex-col gap-3 py-3 first:pt-0 last:pb-0 sm:flex-row sm:items-start">
+            <div className="min-w-0 flex-1">
+              <p className="numeros">
+                <b>N° {v.numero}</b> · {ddmm(v.fecha)} {hora(v.fecha)} · {pesos(v.total)} · {v.vendidoPor}
+                {v.dispositivo ? <span className="text-texto-suave"> · compu {v.dispositivo}</span> : null}
+              </p>
+              <ul className="mt-1 list-disc pl-5 text-sm text-texto-suave">
+                {motivosParaRevisar(v).map((m) => (
+                  <li key={m}>{m}</li>
+                ))}
+              </ul>
+            </div>
+            <Boton variante="secundario" icono={Check} className="shrink-0" disabled={enviando} onClick={() => intentar(() => marcarRevisada(v.id))}>
+              Ya la revisé
+            </Boton>
+          </li>
+        ))}
+      </ul>
+    </Tarjeta>
   );
 }
