@@ -80,7 +80,7 @@ def test_una_venta_que_falla_no_deja_nada_a_medias(cliente):
     jefe, cid, alfajor = _local(cliente, "amedias@gmail.com")
     cliente.post(f"/comercios/{cid}/caja/abrir", json={"responsable": "Ana"}, headers=jefe)
     venta = {"items": [{"productoId": alfajor["id"], "cantidad": 1}], "medioPago": "efectivo", "vendidoPor": "Ana"}
-    assert cliente.post(f"/comercios/{cid}/ventas", json={**venta, "descuento": 99999}, headers=jefe).status_code == 422
+    assert cliente.post(f"/comercios/{cid}/ventas", json={**venta, "descuento": 99999}, headers=jefe).status_code == 409
     assert cliente.post(f"/comercios/{cid}/ventas", json={**venta, "items": [{"productoId": 999999, "cantidad": 1}]},
                         headers=jefe).status_code == 404
     assert _sql(f"select count(*) from public.ventas where comercio_id = {cid}") == "0"

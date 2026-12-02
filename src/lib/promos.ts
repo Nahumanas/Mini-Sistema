@@ -5,6 +5,7 @@ import type { ItemVenta, Promo } from "./tipos";
 // 1) A cada producto se le aplican sus promos (2x1, % en el producto o en su categoría).
 //    "mejor": se queda con la que más descuenta. "sumar": se suman (sin pasar el precio).
 // 2) Después, la promo por medio de pago (ej.: 10 % en efectivo) va sobre lo que queda.
+// OJO: el servidor hace la MISMA cuenta (servidor/app/descuentos.py) y no cobra si no coincide: cambiar los dos juntos.
 
 export type Cuenta = {
   subtotal: number;

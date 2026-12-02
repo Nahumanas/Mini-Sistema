@@ -94,7 +94,7 @@ def _un_mes_de_kiosco(cliente, ana) -> dict:
     caja = cliente.post(f"/comercios/{cid}/caja/abrir", json={"responsable": "Ana"}, headers=ana).json()
     for cantidad in (3, 2):
         r = cliente.post(f"/comercios/{cid}/ventas", json={"items": [{"productoId": alfajor["id"], "cantidad": cantidad}],
-                                                           "medioPago": "efectivo", "vendidoPor": "Ana", "descuento": 100},
+                                                           "medioPago": "efectivo", "vendidoPor": "Ana"},
                          headers=ana)
         assert r.status_code == 201, r.text
     anulada = r.json()["id"]

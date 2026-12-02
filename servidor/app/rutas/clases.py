@@ -16,8 +16,8 @@ from ..autenticacion import Usuario, usuario_actual
 from ..base import como_usuario
 from ..cifrado import Llave
 from ..formato import a_camel
-from ..llaves import llave_requerida
-from ..permisos import exigir
+from ..llaves import llave_de_jefe, llave_requerida
+from ..permisos import es_jefe, exigir
 from ..sobres import Cofre
 
 router = APIRouter(tags=["Gimnasio: clases y reservas"])
@@ -193,7 +193,7 @@ def revisar_disciplina(con, comercio_id: int, disciplina_id: int) -> None:
 
 @router.post("/comercios/{comercio_id}/clases", status_code=201)
 def crear_clase(comercio_id: int, datos: DatosClase, usuario: Usuario = Depends(usuario_actual),
-                llave: Llave = Depends(llave_requerida)):
+                llave: Llave = Depends(llave_de_jefe)):
     with como_usuario(usuario) as con:
         Cofre(con, llave).comercio(comercio_id)
         revisar_disciplina(con, comercio_id, datos.disciplinaId)
@@ -209,7 +209,7 @@ def crear_clase(comercio_id: int, datos: DatosClase, usuario: Usuario = Depends(
 
 @router.put("/clases/{clase_id}")
 def guardar_clase(clase_id: int, datos: DatosClase, usuario: Usuario = Depends(usuario_actual),
-                  llave: Llave = Depends(llave_requerida)):
+                  llave: Llave = Depends(llave_de_jefe)):
     """Si se agranda el cupo, entra gente de la lista de espera."""
     with como_usuario(usuario) as con:
         cofre = Cofre(con, llave)
@@ -236,7 +236,7 @@ def guardar_clase(clase_id: int, datos: DatosClase, usuario: Usuario = Depends(u
 
 @router.post("/clases/{clase_id}/desactivar")
 def desactivar_clase(clase_id: int, datos: HechaPor, usuario: Usuario = Depends(usuario_actual),
-                     llave: Llave = Depends(llave_requerida)):
+                     llave: Llave = Depends(llave_de_jefe)):
     """Sale de la grilla: las reservas que venían se cancelan y se devuelven las clases."""
     with como_usuario(usuario) as con:
         cofre = Cofre(con, llave)
@@ -329,7 +329,9 @@ def cancelar_reserva(reserva_id: int, datos: Cancelar, usuario: Usuario = Depend
                      llave: Llave = Depends(llave_requerida)):
     with como_usuario(usuario) as con:
         cofre, cambios = Cofre(con, llave), Cambios()
-        info = cancelar(con, cofre, _reserva_trabada(con, cofre, reserva_id), datos.hechaPor, datos.devolver, cambios)
+        # Devolver la clase aunque cancele tarde es solo del jefe: para el empleado vale la regla de horas
+        devolver = datos.devolver if es_jefe(llave) else None
+        info = cancelar(con, cofre, _reserva_trabada(con, cofre, reserva_id), datos.hechaPor, devolver, cambios)
         return {**info, **cambios.respuesta(con, cofre)}
 
 

@@ -15,7 +15,7 @@ from decimal import Decimal
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from .. import avisos, mercadopago
+from .. import avisos, descuentos, mercadopago
 from ..autenticacion import Usuario, usuario_actual
 from ..base import como_usuario, en_viajes
 from ..cifrado import Llave
@@ -168,11 +168,11 @@ def cobrar(comercio_id: int, datos: CobroNuevo, usuario: Usuario = Depends(usuar
     se guarda cuando el cliente paga (ver revisar)."""
     ids = sorted({i.productoId for i in datos.items})
     with en_viajes(usuario) as viaje:
-        comercios, claves, cajas, filas, cuenta = viaje(
+        comercios, claves, cajas, filas, cuenta, promos = viaje(
             (LEER_COMERCIO, (comercio_id,)), (LEER_CLAVES, None), (_LEER_CAJA, (comercio_id,)),
             ("select id, comercio_id, activo, avisado_stock_bajo, sobre from public.productos where comercio_id = %s and id = any(%s)",
              (comercio_id, ids)),
-            (_LEER_CUENTA, (comercio_id,)), terminar=True,
+            (_LEER_CUENTA, (comercio_id,)), (descuentos.LEER_PROMOS, (comercio_id,)), terminar=True,
         )
         comercio = existe(comercios)
         cofre = Cofre(viaje.con, llave, claves)
@@ -180,7 +180,7 @@ def cobrar(comercio_id: int, datos: CobroNuevo, usuario: Usuario = Depends(usuar
         if not cajas:
             raise HTTPException(409, "La caja está cerrada. Abrila para poder cobrar.")
         token, cuenta = _token(cuenta, comercio_id)
-        preparada = preparar(cofre, comercio_id, abrir_productos(cofre, filas, ids), datos)
+        preparada = preparar(cofre, comercio, abrir_productos(cofre, filas, ids), datos, promos, "mercadopago")
         if preparada.total <= 0:
             raise HTTPException(422, "Con Mercado Pago no se puede cobrar $ 0. Cobralo en efectivo.")
 

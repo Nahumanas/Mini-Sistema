@@ -101,6 +101,15 @@ def dar_comercios(usuario_id: str, cantidad: int) -> None:
           f"where usuario_id = '{usuario_id}' on conflict (dueno_id) do update set comercios_pagos = excluded.comercios_pagos")
 
 
+def crear_promo(cliente, jefe: dict, comercio_id: int, porcentaje: float, **datos) -> dict:
+    """Una promo del jefe (por defecto, % en un producto: pasar productoId o categoria). Las ventas ya no aceptan
+    un descuento inventado: el servidor lo calcula con las promos de la base."""
+    r = cliente.post(f"/comercios/{comercio_id}/promos", json={"nombre": f"{porcentaje:g} % off", "tipo": "producto",
+                                                               "porcentaje": porcentaje, **datos}, headers=jefe)
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
 def cargar_empleado(cliente, jefe: dict, comercio_id: int, nombre: str = "Martina") -> int:
     """El jefe (con su llave) anota un empleado en el comercio, como en Mis comercios. Devuelve su id."""
     r = cliente.post(f"/comercios/{comercio_id}/empleados", json={"nombre": nombre}, headers=jefe)

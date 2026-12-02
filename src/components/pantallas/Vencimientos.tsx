@@ -172,7 +172,11 @@ export function Vencimientos() {
                 {esteMes.map((r) => (
                   <li key={r.id} className="flex justify-between gap-3">
                     <span>
-                      {r.cantidad} {r.nombre} <span className="text-texto-suave">· {r.motivo} el {ddmm(r.fecha)}</span>
+                      {r.cantidad} {r.nombre}{" "}
+                      <span className="text-texto-suave">
+                        · {r.motivo} el {ddmm(r.fecha)}
+                        {r.hechoPorNombre ? ` por ${r.hechoPorNombre}` : ""}
+                      </span>
                     </span>
                     <span>{pesos(r.costo)}</span>
                   </li>

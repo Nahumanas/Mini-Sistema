@@ -76,5 +76,15 @@ def exigir(con: Connection, llave: Llave, comercio_id: int, *permisos: Permiso) 
     ).fetchall()
     tiene = permisos_de(llave, comercio, empleados, comercio["por_empleado"])
     if tiene is not None and not tiene.intersection(permisos):
-        raise HTTPException(403, f"El jefe no te dio permiso para usar {NOMBRES[permisos[0]]}. "
-                                 "Si lo necesitás, pedile que te lo habilite en Mis comercios.")
+        raise sin_permiso(permisos[0])
+
+
+def ve_costos(tiene: set[str] | None) -> bool:
+    """El costo de la mercadería solo lo ve el jefe y quien carga Compras o Vencimientos (lo usan esas pantallas).
+    tiene: lo que devuelve permisos_de (None = el jefe)."""
+    return tiene is None or bool(tiene & {"compras", "vencimientos"})
+
+
+def sin_permiso(permiso: Permiso) -> HTTPException:
+    return HTTPException(403, f"El jefe no te dio permiso para usar {NOMBRES[permiso]}. "
+                              "Si lo necesitás, pedile que te lo habilite en Mis comercios.")

@@ -8,7 +8,7 @@ from ..autenticacion import Usuario, usuario_actual
 from ..base import como_usuario
 from ..cifrado import Llave
 from ..formato import a_camel
-from ..llaves import llave_requerida
+from ..llaves import llave_de_jefe, llave_requerida
 from ..sobres import Cofre
 
 router = APIRouter(tags=["Promos"])
@@ -54,7 +54,7 @@ def _producto_ajeno() -> HTTPException:
 
 
 @router.post("/comercios/{comercio_id}/promos", status_code=201)
-def crear(comercio_id: int, promo: Promo, usuario: Usuario = Depends(usuario_actual), llave: Llave = Depends(llave_requerida)):
+def crear(comercio_id: int, promo: Promo, usuario: Usuario = Depends(usuario_actual), llave: Llave = Depends(llave_de_jefe)):
     vista, del_sobre = _revisar(promo)
     try:
         with como_usuario(usuario) as con:
@@ -71,7 +71,7 @@ def crear(comercio_id: int, promo: Promo, usuario: Usuario = Depends(usuario_act
 
 
 @router.put("/promos/{promo_id}")
-def actualizar(promo_id: int, promo: Promo, usuario: Usuario = Depends(usuario_actual), llave: Llave = Depends(llave_requerida)):
+def actualizar(promo_id: int, promo: Promo, usuario: Usuario = Depends(usuario_actual), llave: Llave = Depends(llave_de_jefe)):
     """Guarda la promo entera (también para prenderla o apagarla)."""
     vista, del_sobre = _revisar(promo)
     try:
@@ -91,7 +91,7 @@ def actualizar(promo_id: int, promo: Promo, usuario: Usuario = Depends(usuario_a
 
 
 @router.delete("/promos/{promo_id}")
-def borrar(promo_id: int, usuario: Usuario = Depends(usuario_actual), llave: Llave = Depends(llave_requerida)):
+def borrar(promo_id: int, usuario: Usuario = Depends(usuario_actual), llave: Llave = Depends(llave_de_jefe)):
     with como_usuario(usuario) as con:
         cofre = Cofre(con, llave)
         promo = con.execute("select comercio_id from public.promos where id = %s", (promo_id,)).fetchone()

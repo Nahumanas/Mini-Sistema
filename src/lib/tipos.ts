@@ -170,6 +170,9 @@ export type Retiro = {
   motivo: "tirado" | "regalado" | "vencido";
   fecha: string;
   costo: number;
+  // Quién lo hizo: lo anota la base con la llave del que estaba (no lo manda la página). Sin dato en los de antes.
+  hechoPor?: string | null;
+  hechoPorNombre?: string | null;
 };
 
 export type TipoPromo = "combo" | "producto" | "medio_pago";

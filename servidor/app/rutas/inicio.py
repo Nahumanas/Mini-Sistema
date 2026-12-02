@@ -5,7 +5,7 @@ from ..base import como_usuario, en_viajes
 from ..cifrado import Llave
 from ..formato import a_camel
 from ..llaves import CUENTA, SIN_CUENTA, crear_clave_comercio, llave_opcional
-from ..permisos import permisos_de
+from ..permisos import permisos_de, ve_costos
 from ..sobres import Cofre, por_nombre
 from . import devoluciones
 from .compras import armar_items as compras_armar_items
@@ -81,11 +81,28 @@ def inicio(usuario: Usuario = Depends(usuario_actual), llave: Llave | None = Dep
 def _recortar_para_el_empleado(datos: dict, llave: Llave, comercios: list[dict], empleados: list[dict], por_empleado: bool) -> None:
     """Lo que el empleado no tiene permiso de ver no sale de la API (no alcanza con esconderlo en el menú).
     Solo se sacan los datos que usa ÚNICAMENTE esa sección: los productos (la Caja los necesita para vender),
-    los socios, cuotas y clases (los usa el Ingreso por DNI) quedan siempre."""
+    los socios, cuotas y clases (los usa el Ingreso por DNI) quedan siempre.
+
+    Lo de Cajas anteriores es solo del jefe: al empleado no le llegan las cajas cerradas (con su arqueo y el
+    faltante), ni sus relevos, ni los ajustes. Le queda la caja abierta y sus relevos (la Caja los usa para el turno).
+    Los costos (cuánto se gana con cada cosa) solo van a quien los usa: Compras o Vencimientos para el costo de los
+    productos, y Panel del día (la ganancia y "se tiró") o Vencimientos para lo vendido y lo que se tiró."""
+    abiertas = {c["id"] for c in datos["cajas"] if c["cerrada"] is None}
+    datos["cajas"] = [c for c in datos["cajas"] if c["id"] in abiertas]
+    datos["relevos"] = [r for r in datos["relevos"] if r["cajaId"] in abiertas]
+    datos["ajustes"] = []  # los ajustes son de cajas cerradas
     for comercio in comercios:
         if comercio["id"] not in llave.comercios:
             continue
         tiene = permisos_de(llave, comercio, empleados, por_empleado) or set()
+        if not ve_costos(tiene):
+            datos["productos"] = [{**p, "costo": 0} if p["comercioId"] == comercio["id"] else p for p in datos["productos"]]
+        if not tiene & {"panel_del_dia", "vencimientos"}:
+            datos["retiros"] = [r for r in datos["retiros"] if r["comercioId"] != comercio["id"]]
+        if "panel_del_dia" not in tiene:
+            for lista in ("ventas", "devoluciones"):
+                datos[lista] = [{**v, "items": [{**i, "costoUnitario": 0} for i in v["items"]]}
+                                if v["comercioId"] == comercio["id"] else v for v in datos[lista]]
         if "compras" not in tiene:
             datos["compras"], datos["proveedores"] = [], []
         if "gastos" not in tiene:
@@ -95,7 +112,6 @@ def _recortar_para_el_empleado(datos: dict, llave: Llave, comercios: list[dict],
         if "panel_del_dia" not in tiene:
             # Sin el Panel del día, solo las ventas de la caja que está abierta (las que la Caja muestra y suma
             # para el arqueo); no el historial de los últimos dos meses
-            abiertas = {c["id"] for c in datos["cajas"] if c["cerrada"] is None}
             datos["ventas"] = [v for v in datos["ventas"] if v["cajaId"] in abiertas]
             datos["devoluciones"] = [d for d in datos["devoluciones"] if d["cajaId"] in abiertas]
 
