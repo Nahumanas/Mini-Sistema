@@ -93,10 +93,11 @@ def test_cada_empleado_ve_lo_suyo(cliente):
     assert cliente.post(f"/comercios/{kiosco}/gastos", json=gasto, headers=ella).status_code == 403
     assert cliente.post(f"/comercios/{kiosco}/proveedores", json={"nombre": "Arcor"}, headers=ella).status_code == 201
 
-    # Si el jefe la da de baja con la sesión abierta, le queda solo la Caja
+    # Si el jefe la da de baja con la sesión abierta, queda afuera al instante (migración 20261202100000:
+    # antes le quedaba la Caja hasta que vencía la llave, 12 horas)
     assert cliente.delete(f"/empleados/{martina}", headers=jefe).status_code == 200
-    assert cliente.post(f"/comercios/{kiosco}/proveedores", json={"nombre": "Otro"}, headers=ella).status_code == 403
-    assert cliente.get("/inicio", headers=ella).json()["compras"] == []
+    assert cliente.post(f"/comercios/{kiosco}/proveedores", json={"nombre": "Otro"}, headers=ella).status_code == 423
+    assert cliente.get("/inicio", headers=ella).status_code == 423
     assert cliente.put(f"/empleados/{martina}/permisos", json={"permisos": ["stock"]}, headers=jefe).status_code == 404
 
 

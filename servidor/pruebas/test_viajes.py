@@ -105,11 +105,15 @@ def test_entrar_va_en_un_viaje(cliente):
         ("código de empleados", lambda: cliente.post(f"/comercios/{cid}/llave-empleado", json={"codigo": pin, "empleadoId": martina}, headers=sin_llave)),
         ("¿sirve la llave?", lambda: cliente.get("/yo/llave", headers=jefe)),
     ]
+    # Poner el PIN o el código: 2 viajes. El primero anota el intento (traba en la base, antes de comprobar) junto con
+    # la lectura de siempre; el segundo, si estaba bien, vuelve la cuenta de intentos a cero (migración 20261202100000).
+    maximos = {"poner el PIN": 2, "código de empleados": 2}
     for nombre, pedido in pedidos:
         with contar_viajes() as cuenta:
             r = pedido()
             assert r.status_code < 300, (nombre, r.text)
-        assert cuenta["viajes"] == 1, f"{nombre}: {cuenta['viajes']} viajes a la base (tiene que ser 1)"
+        tope = maximos.get(nombre, 1)
+        assert cuenta["viajes"] == tope, f"{nombre}: {cuenta['viajes']} viajes a la base (tiene que ser {tope})"
     assert cliente.get("/inicio", headers=jefe).json()["cajas"][0]["comercioId"] == cid
 
 

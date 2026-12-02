@@ -10,7 +10,7 @@ from ..autenticacion import Usuario, usuario_actual
 from ..base import como_usuario
 from ..cifrado import Llave
 from ..formato import a_camel
-from ..llaves import VOLVER_A_PONER, crear_clave_comercio, llave_opcional, llave_requerida
+from ..llaves import VOLVER_A_PONER, crear_clave_comercio, llave_opcional, llave_requerida, olvidar_versiones
 from ..permisos import SIN_PERSONALIZACION, TENGO_PERSONALIZACION, Permiso, solo_jefe
 from ..sobres import Cofre
 from .comun import comercio_mio
@@ -175,6 +175,7 @@ def quitar_empleado(empleado_id: int, usuario: Usuario = Depends(usuario_actual)
         ).fetchone()
     if fila is None:
         raise HTTPException(404, "No existe ese empleado.")
+    olvidar_versiones()  # si estaba adentro, queda afuera ya (su versión subió sola en la base)
     return a_camel(fila)
 
 

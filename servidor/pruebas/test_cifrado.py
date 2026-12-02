@@ -196,12 +196,13 @@ def test_activar_entrar_codigo_cambiar_y_recuperar(cliente):
     assert cliente.post(entrar, json={"codigo": "739152", "empleadoId": martina}, headers=beto).status_code == 404
     assert cliente.get("/yo/cifrado", headers=beto).json()["comercios"] == []
 
-    # --- Cambiar el PIN: la clave del dueño es la misma, así que las llaves viejas y el código siguen andando
+    # --- Cambiar el PIN: la clave del dueño es la misma, así que el código de empleados sigue andando. Las llaves de
+    # jefe abiertas con el PIN viejo, no (migración 20261202100000): hay que poner el nuevo.
     assert cliente.put("/yo/pin", json={"actual": "4826", "nuevo": "5937"}, headers=ana).status_code == 200
     assert cliente.post("/yo/pin/verificar", json={"pin": "4826"}, headers=ana).json() == {"ok": False}
     r = cliente.post("/yo/pin/verificar", json={"pin": "5937"}, headers=ana).json()
     assert cliente.get("/yo/llave", headers=_con(ana, r["llave"])).json()["comercios"] == [kiosco, gym, ropa]
-    assert cliente.get("/yo/llave", headers=_con(ana, llave_jefe)).status_code == 200
+    assert cliente.get("/yo/llave", headers=_con(ana, llave_jefe)).status_code == 423
     assert cliente.post(entrar, json={"codigo": "739152", "empleadoId": martina}, headers=ana).json()["ok"] is True
     # El código no puede ser igual a un PIN de 6 números
     assert cliente.put("/yo/pin", json={"actual": "5937", "nuevo": "582941"}, headers=ana).status_code == 200
