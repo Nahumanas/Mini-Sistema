@@ -39,6 +39,7 @@ export const ACCIONES_EN_LA_NUBE = [
   "sacarDeTanda",
   "guardarPromo",
   "borrarPromo",
+  "marcarRevisada",
   "crearProducto",
   "actualizarProducto",
   "asignarCodigo",
@@ -302,6 +303,11 @@ export function accionesNube(set: Set, get: Get): AccionesNube {
     borrarPromo: async (id) => {
       await api.borrarPromo(id);
       set((s) => ({ promos: s.promos.filter((p) => p.id !== id) }));
+    },
+
+    marcarRevisada: async (ventaId) => {
+      await api.marcarRevisada(ventaId);
+      set((s) => ({ ventas: s.ventas.map((v) => (v.id === ventaId ? { ...v, revisar: false } : v)) }));
     },
 
     crearProducto: async ({ comercioId, ...producto }) => {

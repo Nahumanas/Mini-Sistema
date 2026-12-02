@@ -14,7 +14,7 @@ from ..autenticacion import Usuario, usuario_actual
 from ..base import como_usuario, en_viajes
 from ..cifrado import Llave
 from ..formato import ARGENTINA, a_camel
-from ..llaves import llave_requerida
+from ..llaves import llave_de_jefe, llave_requerida
 from ..permisos import TENGO_PERSONALIZACION, permisos_de, sin_permiso
 from ..sobres import CENTAVOS, Cofre
 from . import facturas
@@ -335,6 +335,19 @@ def listar(comercio_id: int, desde: date | None = None, hasta: date | None = Non
     if tiene is not None and "panel_del_dia" not in tiene:
         raise sin_permiso("panel_del_dia")
     return armar_items(cofre, cofre.abrir_todas("ventas", ventas), detalle)
+
+
+@router.post("/ventas/{venta_id}/revisada")
+def marcar_revisada(venta_id: int, usuario: Usuario = Depends(usuario_actual), llave: Llave = Depends(llave_de_jefe)):
+    """El jefe miró una venta que había quedado "para revisar" (cobrada sin internet con otro precio, otro descuento
+    o una hora rara): deja de aparecerle en el Inicio. No cambia ni la plata ni el stock."""
+    with como_usuario(usuario, llave) as con:
+        fila = con.execute("select comercio_id from public.ventas where id = %s for update", (venta_id,)).fetchone()
+        if fila is None:
+            raise HTTPException(404, "No existe esa venta.")
+        Cofre(con, llave).comercio(fila["comercio_id"])  # la llave tiene que abrir ese comercio
+        con.execute("update public.ventas set revisar = false where id = %s", (venta_id,))
+    return {"ok": True}
 
 
 # ----------------------------------------------------------------------------- modo sin conexión

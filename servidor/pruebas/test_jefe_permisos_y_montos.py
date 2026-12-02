@@ -310,3 +310,27 @@ def test_cada_retiro_anota_quien_lo_hizo(cliente):
     assert _sql(f"select hecho_por from public.retiros where comercio_id = {cid} order by id desc limit 1").startswith("base:")
     # Y el jefe lo ve en /inicio
     assert {r["hechoPorNombre"] for r in cliente.get("/inicio", headers=jefe).json()["retiros"]} == {"Martina", "Jefe", None}
+
+
+# ---------------------------------------------------------------- el aviso de las ventas para revisar
+
+def test_el_jefe_marca_como_revisada_una_venta_sin_conexion(cliente):
+    jefe, cid, alfajor, ella = _kiosco(cliente, "ana.p3.revisada@gmail.com")
+    caja = int(_sql(f"select id from public.cajas where comercio_id = {cid} and cerrada is null"))
+    venta = {"idCliente": str(uuid.uuid4()), "cajaId": caja, "cobradaEn": datetime.now(UTC).isoformat(), "dispositivo": "K7QD",
+             "medioPago": "efectivo", "vendidoPor": "Martina", "descuento": 500,
+             "items": [{"productoId": alfajor["id"], "cantidad": 2, "precioCobrado": 1400, "nombre": "Alfajor"}]}
+    r = cliente.post(f"/comercios/{cid}/ventas/sin-conexion", json={"ventas": [venta]}, headers=ella).json()["resultados"][0]
+    vid = r["venta"]["id"]
+    # Al jefe le llega para revisar, con los motivos (otro precio y otro descuento)
+    (leida,) = [v for v in cliente.get("/inicio", headers=jefe).json()["ventas"] if v["id"] == vid]
+    assert leida["revisar"] is True and leida["dispositivo"] == "K7QD"
+    assert {"productoId": alfajor["id"], "cobrado": "1400.00", "precioActual": "1500.00"} in leida["diferencias"]
+    assert any("segunPromos" in d for d in leida["diferencias"])
+    # El empleado no la puede dar por revisada; el jefe sí (y no cambia la plata)
+    assert cliente.post(f"/ventas/{vid}/revisada", headers=ella).status_code == 403
+    assert cliente.post(f"/ventas/{vid}/revisada", headers=crear_usuario("beto.p3.revisada@gmail.com")).status_code == 404
+    assert cliente.post(f"/ventas/{vid}/revisada", headers=jefe).json() == {"ok": True}
+    (leida,) = [v for v in cliente.get("/inicio", headers=jefe).json()["ventas"] if v["id"] == vid]
+    assert leida["revisar"] is False and leida["total"] == 2300
+    assert cliente.post("/ventas/999999/revisada", headers=jefe).status_code == 404

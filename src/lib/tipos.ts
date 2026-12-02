@@ -80,7 +80,18 @@ export type Venta = {
   factura?: { id: number; estado: "pendiente" | "enviando" | "autorizada" | "rechazada" };
   // Solo en los reportes: una devolución puesta como venta en negativo (su id). Ver lib/devoluciones.ts (comoVentas).
   devolucion?: number;
+  // Cobrada sin internet: si algo no cuadró (otro precio, otro descuento, la hora) queda para que el jefe la mire
+  origen?: "en_linea" | "sin_conexion";
+  revisar?: boolean;
+  dispositivo?: string | null;
+  cobradaEn?: string | null; // la hora que tenía la compu al cobrar
+  diferencias?: DiferenciaVenta[];
 };
+
+/** Lo que el servidor anotó al guardar una venta sin conexión que no cuadraba (ver servidor/app/rutas/ventas.py). */
+export type DiferenciaVenta =
+  | { productoId: number; cobrado: string; precioActual: string } // se cobró a otro precio que el de la base
+  | { descuento: string; segunPromos: string; promosDeLaCompu?: { nombre: string; monto: number }[] }; // otro descuento
 
 /**
  * Un relevo de turno: cambia quien atiende y la caja sigue abierta. El que se va cuenta el efectivo
