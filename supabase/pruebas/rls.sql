@@ -35,17 +35,19 @@ set role mantenete_api_backend;
 select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000000a', false) \gset ignorar_
 
 -- Los datos del negocio van cifrados en "sobre" (los cifra la API): acá van sobres y huellas de ejemplo.
-\set sobre v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+-- (cada sobre con su propio número de fila: la base no deja repetirlo, ver la migración 20261205000000)
+\set sobre '(''v2:'' || gen_random_uuid() || '':AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'')'
+\set token v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 \set huella AAAAAAAAAAAAAAAAAAAAAA
 insert into public.comercios (dueno_id, nombre, rubro) values ((select id from public.duenos), 'Kiosco de Ana', 'kiosco');
-insert into public.productos (comercio_id, huella_codigo, stock, sobre) select id, :'huella', 10, :'sobre' from public.comercios;
-insert into public.cajas (comercio_id, responsable, sobre) select id, 'Ana', :'sobre' from public.comercios;
+insert into public.productos (comercio_id, huella_codigo, stock, sobre) select id, :'huella', 10, :sobre from public.comercios;
+insert into public.cajas (comercio_id, responsable, sobre) select id, 'Ana', :sobre from public.comercios;
 insert into public.ventas (comercio_id, numero, caja_id, medio_pago, vendido_por, sobre)
-  select c.id, 1, k.id, 'efectivo', 'Ana', :'sobre' from public.comercios c join public.cajas k on k.comercio_id = c.id;
+  select c.id, 1, k.id, 'efectivo', 'Ana', :sobre from public.comercios c join public.cajas k on k.comercio_id = c.id;
 insert into public.ventas_detalle (comercio_id, venta_id, producto_id, cantidad, sobre)
-  select v.comercio_id, v.id, p.id, 1, :'sobre' from public.ventas v join public.productos p on p.comercio_id = v.comercio_id;
-insert into public.gastos (comercio_id, fecha, sobre) select id, current_date, :'sobre' from public.comercios;
-insert into public.socios (comercio_id, huella_dni, sobre) select id, :'huella', :'sobre' from public.comercios;
+  select v.comercio_id, v.id, p.id, 1, :sobre from public.ventas v join public.productos p on p.comercio_id = v.comercio_id;
+insert into public.gastos (comercio_id, fecha, sobre) select id, current_date, :sobre from public.comercios;
+insert into public.socios (comercio_id, huella_dni, sobre) select id, :'huella', :sobre from public.comercios;
 -- Las llaves del cifrado de Ana (envueltas: acá van textos de ejemplo).
 insert into public.cifrado_duenos (dueno_id, sal_pin, clave_pin, sal_frase, clave_frase, aceptado_en)
   select id, 'sal', 'v1:envuelta', 'sal', 'v1:envuelta', now() from public.duenos;
@@ -53,16 +55,16 @@ insert into public.claves_comercio (comercio_id, clave_dueno) select id, 'v1:env
 -- Las tablas que llegaron después: Mercado Pago, sus cobros con QR y las reservas desde el celular.
 -- (El historial de cambios no se carga a mano: lo llenó solo el disparador al cargar el producto y el socio.)
 insert into public.mercadopago_cuentas (comercio_id, token_cifrado, usuario_mp, nombre_mp, sucursal_mp, caja_mp)
-  select id, :'sobre', 111, 'ANA.MP', '1', 'CAJA1' from public.comercios;
+  select id, :'token', 111, 'ANA.MP', '1', 'CAJA1' from public.comercios;
 insert into public.cobros_mp (comercio_id, caja_id, orden_mp, referencia, vence, vendido_por, detalle, sobre)
-  select k.comercio_id, k.id, 'ORD-ANA', gen_random_uuid(), now() + interval '10 minutes', 'Ana', '[]', :'sobre'
+  select k.comercio_id, k.id, 'ORD-ANA', gen_random_uuid(), now() + interval '10 minutes', 'Ana', '[]', :sobre
   from public.cajas k;
 insert into public.reservas_web (comercio_id, codigo) select id, 'codigo-de-ana-123' from public.comercios;
 -- Una devolución de Ana: solo se carga con privado.devolucion_nueva (la tabla no deja escribir desde la web).
 select count(*) from public.ventas v join public.ventas_detalle d on d.venta_id = v.id,
   lateral privado.devolucion_nueva(
-    jsonb_build_object('comercio_id', v.comercio_id, 'venta_id', v.id, 'caja_id', v.caja_id, 'medio_pago', 'efectivo', 'hecha_por', 'Ana', 'sobre', :'sobre'),
-    jsonb_build_array(jsonb_build_object('detalle_id', d.id, 'cantidad', 1, 'destino', 'stock', 'sobre', :'sobre'))) x \gset ignorar_
+    jsonb_build_object('comercio_id', v.comercio_id, 'venta_id', v.id, 'caja_id', v.caja_id, 'medio_pago', 'efectivo', 'hecha_por', 'Ana', 'sobre', :sobre),
+    jsonb_build_array(jsonb_build_object('detalle_id', d.id, 'cantidad', 1, 'destino', 'stock', 'sobre', :sobre))) x \gset ignorar_
 do $$
 declare n bigint;
 begin
@@ -219,7 +221,7 @@ end $$;
 -- 3) Beto no puede escribir en el comercio de Ana (adivinando el id 1).
 do $$ begin
   begin
-    insert into public.gastos (comercio_id, fecha, sobre) values (1, current_date, 'v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA');
+    insert into public.gastos (comercio_id, fecha, sobre) values (1, current_date, ('v2:' || gen_random_uuid() || ':AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'));
     raise exception 'FALLA: Beto pudo cargar un gasto en el comercio de Ana';
   exception when insufficient_privilege then null;
   end;
@@ -229,8 +231,8 @@ end $$;
 do $$ begin
   begin
     perform privado.devolucion_nueva(
-      '{"comercio_id": 1, "venta_id": 1, "caja_id": 1, "medio_pago": "efectivo", "hecha_por": "Beto", "sobre": "v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}',
-      '[{"detalle_id": 1, "cantidad": 1, "destino": "stock", "sobre": "v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}]');
+      '{"comercio_id": 1, "venta_id": 1, "caja_id": 1, "medio_pago": "efectivo", "hecha_por": "Beto", "sobre": "v2:11111111-1111-4111-8111-111111111111:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}',
+      '[{"detalle_id": 1, "cantidad": 1, "destino": "stock", "sobre": "v2:22222222-2222-4222-8222-222222222222:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}]');
     raise exception 'FALLA: Beto le hizo una devolución a una venta de Ana';
   exception when insufficient_privilege then null;
   end;
@@ -280,7 +282,7 @@ begin
   -- Cobros con QR: no puede crear, marcar como pagado/cancelado, ni borrar un cobro de Ana.
   begin
     insert into public.cobros_mp (comercio_id, caja_id, orden_mp, referencia, vence, vendido_por, detalle, sobre)
-      values (1, 1, 'ORD-BETO', gen_random_uuid(), now(), 'Beto', '[]', sobre_de_ejemplo);
+      values (1, 1, 'ORD-BETO', gen_random_uuid(), now(), 'Beto', '[]', ('v2:' || gen_random_uuid() || ':AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'));
     raise exception 'FALLA: Beto pudo crear un cobro en el comercio de Ana';
   exception when insufficient_privilege then null;
   end;
@@ -331,12 +333,12 @@ declare
   mi_comercio bigint := (select id from public.comercios);
   sobre_de_ejemplo text := 'v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 begin
-  insert into public.cajas (comercio_id, responsable, sobre) values (mi_comercio, 'Beto', sobre_de_ejemplo);
+  insert into public.cajas (comercio_id, responsable, sobre) values (mi_comercio, 'Beto', ('v2:' || gen_random_uuid() || ':AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'));
   insert into public.ventas (comercio_id, numero, caja_id, medio_pago, vendido_por, sobre)
-    values (mi_comercio, 1, (select id from public.cajas), 'efectivo', 'Beto', sobre_de_ejemplo);
+    values (mi_comercio, 1, (select id from public.cajas), 'efectivo', 'Beto', ('v2:' || gen_random_uuid() || ':AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'));
   begin
     insert into public.ventas_detalle (comercio_id, venta_id, producto_id, cantidad, sobre)
-      values (mi_comercio, (select id from public.ventas), 1, 1, sobre_de_ejemplo);
+      values (mi_comercio, (select id from public.ventas), 1, 1, ('v2:' || gen_random_uuid() || ':AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'));
     raise exception 'FALLA: Beto pudo vender un producto de Ana';
   exception when foreign_key_violation then null;
   end;
@@ -345,7 +347,7 @@ end $$;
 -- 6) Dos cajas abiertas en el mismo comercio: no se puede (varias compus a la vez).
 do $$ begin
   begin
-    insert into public.cajas (comercio_id, responsable, sobre) values ((select id from public.comercios), 'Otra compu', 'v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA');
+    insert into public.cajas (comercio_id, responsable, sobre) values ((select id from public.comercios), 'Otra compu', ('v2:' || gen_random_uuid() || ':AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'));
     raise exception 'FALLA: se abrieron dos cajas a la vez';
   exception when unique_violation then null;
   end;

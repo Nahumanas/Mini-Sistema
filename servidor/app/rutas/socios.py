@@ -121,9 +121,9 @@ def _con_dni(con, cofre: Cofre, comercio_id: int, dni: str, sin_id: int | None =
     ).fetchone())
 
 
-def _sobre_socio(cofre: Cofre, comercio_id: int, d: dict) -> tuple[str, str]:
-    """(huella del DNI, sobre) de un socio."""
-    return cofre.huella(comercio_id, "socios.dni", d["dni"]), cofre.cerrar("socios", comercio_id, d)
+def _sobre_socio(cofre: Cofre, comercio_id: int, d: dict, socio_id: int | None = None) -> tuple[str, str]:
+    """(huella del DNI, sobre) de un socio (socio_id: si se modifica uno que ya existe)."""
+    return cofre.huella(comercio_id, "socios.dni", d["dni"]), cofre.cerrar("socios", comercio_id, d, socio_id)
 
 
 @router.post("/comercios/{comercio_id}/socios", status_code=201)
@@ -156,7 +156,7 @@ def actualizar_socio(socio_id: int, datos: DatosSocio, usuario: Usuario = Depend
             raise HTTPException(409, f"Ese DNI ya es de otro socio: {otro['nombre']}.")
         fila = con.execute(
             "update public.socios set huella_dni = %s, sobre = %s where id = %s returning *",
-            (*_sobre_socio(cofre, socio["comercio_id"], d), socio_id),
+            (*_sobre_socio(cofre, socio["comercio_id"], d, socio_id), socio_id),
         ).fetchone()
         return a_camel(cofre.abrir("socios", fila))
 
@@ -213,7 +213,7 @@ def importar_socios(comercio_id: int, datos: Importacion, usuario: Usuario = Dep
                     """update public.socios set sobre = %s, plan_id = coalesce(%s, plan_id), vence = coalesce(%s, vence),
                          clases_restantes = coalesce(%s, clases_restantes), activo = true
                        where id = %s""",
-                    (cofre.cerrar("socios", comercio_id, d), fila.planId, fila.vence, clases, existe["id"]),
+                    (cofre.cerrar("socios", comercio_id, d, existe["id"]), fila.planId, fila.vence, clases, existe["id"]),
                 )
                 ids.append(existe["id"])
                 actualizados += 1
@@ -400,15 +400,16 @@ def guardar_plan(plan_id: int, plan: DatosPlan, usuario: Usuario = Depends(usuar
     """Los socios que ya tienen el plan lo siguen teniendo (también si se deja de ofrecer)."""
     with como_usuario(usuario) as con:
         cofre = Cofre(con, llave)
-        antes = con.execute("select comercio_id from public.planes where id = %s for update", (plan_id,)).fetchone()
+        antes = con.execute("select id, comercio_id, sobre from public.planes where id = %s for update", (plan_id,)).fetchone()
         if antes is None:
             raise HTTPException(404, "No se encontró el plan.")
+        cofre.recordar("planes", antes)
         vista, del_sobre = _revisar_plan(con, antes["comercio_id"], plan)
         fila = con.execute(
             """update public.planes set duracion_meses = %s, duracion_dias = %s, cantidad_clases = %s, actividades = %s,
                                         activo = %s, sobre = %s
                where id = %s returning *""",
-            (*vista, cofre.cerrar("planes", antes["comercio_id"], del_sobre), plan_id),
+            (*vista, cofre.cerrar("planes", antes["comercio_id"], del_sobre, plan_id), plan_id),
         ).fetchone()
         return a_camel(cofre.abrir("planes", fila))
 

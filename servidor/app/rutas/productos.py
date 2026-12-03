@@ -187,9 +187,11 @@ def importar(comercio_id: int, datos: Importacion, usuario: Usuario = Depends(us
             codigo, nombre = f.codigo.strip(), _limpio(f.nombre)
             if codigo:
                 existe = con.execute(
-                    "select id from public.productos where comercio_id = %s and huella_codigo = %s for update",
+                    "select id, sobre from public.productos where comercio_id = %s and huella_codigo = %s for update",
                     (comercio_id, huella_codigo(cofre, comercio_id, codigo)),
                 ).fetchone()
+                if existe:
+                    cofre.recordar("productos", existe)  # el sobre nuevo conserva el número de fila
             else:
                 if por_nombre_ya is None:
                     todas = con.execute(
@@ -202,7 +204,7 @@ def importar(comercio_id: int, datos: Importacion, usuario: Usuario = Depends(us
                 codigo = existe["codigo"] if existe else ""  # se queda con el código que ya tenía
             valores = {"codigo": codigo, "nombre": nombre, "categoria": f.categoria.strip(),
                        "precio_venta": f.precioVenta, "costo": f.costo}
-            sobre = cofre.cerrar("productos", comercio_id, valores)
+            sobre = cofre.cerrar("productos", comercio_id, valores, existe["id"] if existe else None)
             if existe:
                 fila = con.execute(
                     "update public.productos set sobre = %s, stock = %s, stock_minimo = %s where id = %s returning *",

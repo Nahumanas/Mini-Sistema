@@ -167,7 +167,8 @@ def test_las_ventas_de_antes_siguen_abriendo(cliente):
     nonce = secrets.token_bytes(12)
     texto = json.dumps({"subtotal": "1500.00", "descuento": "0.00", "total": "1500.00", "promos": []}).encode()
     crudo = cofre._comercio(cid).sobres.encrypt(nonce, texto, Cofre._contexto("ventas", cid))
-    _sql(f"update public.ventas set sobre = 'v1:{b64(nonce + crudo)}' where comercio_id = {cid}")
+    # (la base ya no deja escribir sobres v1: se simula una fila vieja salteando los disparadores, como un respaldo)
+    _sql(f"set session_replication_role = replica; update public.ventas set sobre = 'v1:{b64(nonce + crudo)}' where comercio_id = {cid}")
 
     ventas = cliente.get(f"/comercios/{cid}/ventas", headers=jefe).json()
     assert ventas[0]["total"] == 1500 and ventas[0]["diferencias"] == []

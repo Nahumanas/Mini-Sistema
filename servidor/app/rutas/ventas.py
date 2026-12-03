@@ -225,10 +225,12 @@ class Preparada:
 
 
 def preparar(cofre: Cofre, comercio: dict, productos: dict[int, dict], venta: "NuevaVenta | CobroNuevo",
-             filas_promos: list[dict], medio: str) -> Preparada:
+             filas_promos: list[dict], medio: str, tablas: tuple[str, str] = ("ventas", "ventas_detalle")) -> Preparada:
     """Las cuentas de una venta con los precios y las promos de la base, ya cifradas para guardarlas.
     El descuento y las promos que manda la página NO se guardan: solo se comparan con la cuenta del servidor
-    (si no coinciden, 409). Así nadie puede inventar una promo mandando la venta a mano."""
+    (si no coinciden, 409). Así nadie puede inventar una promo mandando la venta a mano.
+    tablas: para qué tablas se cierran los sobres (un cobro de Mercado Pago usa las suyas hasta que se paga)."""
+    tabla_venta, tabla_detalle = tablas
     comercio_id = comercio["id"]
     cuenta = descuentos.calcular(
         cofre.abrir_todas("promos", filas_promos),
@@ -243,10 +245,10 @@ def preparar(cofre: Cofre, comercio: dict, productos: dict[int, dict], venta: "N
     for item in venta.items:
         p = productos[item.productoId]
         renglones.append({"producto_id": p["id"], "cantidad": str(item.cantidad), "sobre": cofre.cerrar(
-            "ventas_detalle", comercio_id, {"nombre": p["nombre"], "categoria": p["categoria"],
+            tabla_detalle, comercio_id, {"nombre": p["nombre"], "categoria": p["categoria"],
                                             "precio_unitario": p["precio_venta"], "costo_unitario": p["costo"]})})
-    sobre = cofre.cerrar("ventas", comercio_id, {"subtotal": subtotal, "descuento": descuento,
-                                                 "total": cuenta.total, "promos": promos, "diferencias": []})
+    sobre = cofre.cerrar(tabla_venta, comercio_id, {"subtotal": subtotal, "descuento": descuento,
+                                                    "total": cuenta.total, "promos": promos, "diferencias": []})
     return Preparada(renglones=renglones, sobre=sobre, total=cuenta.total)
 
 

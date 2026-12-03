@@ -121,9 +121,15 @@ def test_un_comercio_que_cierra_y_uno_tocado_por_atras(cliente):
 
     # Alguien le suma stock por atrás (sin que quede en el historial) y le cambia el total a una venta
     _sin_historial(f"update public.productos set stock = stock + 1 where id = {k['pan']}")
+    # (copiar el sobre de otra venta ya no se puede: la base no deja repetir su número de fila. Acá lo hace alguien
+    # CON la clave del comercio, por ejemplo una API con un error: el control igual lo ve)
+    from .sobres_a_mano import cofre_de, sobre_a_mano
+
     otra = _sql(f"select sobre from public.ventas where comercio_id = {k['cid']} order by id desc limit 1")
-    _sin_historial(f"update public.ventas set sobre = '{otra}' where comercio_id = {k['cid']} and id = "
-                   f"(select min(id) from public.ventas where comercio_id = {k['cid']})")
+    valores = cofre_de(k["cid"], ana).abrir("ventas", {"comercio_id": k["cid"], "sobre": otra})
+    primera = _sql(f"select split_part(sobre, ':', 2) from public.ventas where comercio_id = {k['cid']} order by id limit 1")
+    _sin_historial(f"update public.ventas set sobre = '{sobre_a_mano(k['cid'], ana, 'ventas', valores, primera)}' "
+                   f"where comercio_id = {k['cid']} and id = (select min(id) from public.ventas where comercio_id = {k['cid']})")
     r = cliente.get(url, headers=ana).json()
     assert r["cierra"] is False
     # La venta quedó con el sobre de otra: su subtotal ya no es la suma de lo que se vendió

@@ -180,7 +180,8 @@ def cobrar(comercio_id: int, datos: CobroNuevo, usuario: Usuario = Depends(usuar
         if not cajas:
             raise HTTPException(409, "La caja está cerrada. Abrila para poder cobrar.")
         token, cuenta = _token(cuenta, comercio_id)
-        preparada = preparar(cofre, comercio, abrir_productos(cofre, filas, ids), datos, promos, "mercadopago")
+        preparada = preparar(cofre, comercio, abrir_productos(cofre, filas, ids), datos, promos, "mercadopago",
+                             ("cobros_mp", "cobros_mp_detalle"))
         if preparada.total <= 0:
             raise HTTPException(422, "Con Mercado Pago no se puede cobrar $ 0. Cobralo en efectivo.")
 
@@ -279,24 +280,56 @@ def revisar_cobro(usuario: Usuario, llave: Llave, comercio_id: int, cobro_id: in
         ya_resuelto = cobro["estado"] != "esperando"  # otra compu guardó la venta mientras tanto
         if not ya_resuelto:
             venta = _guardar_pagado(viaje, claves, llave, comercio, cobro, cajas, filas, ids, fichas, tareas, usuario.email,
-                                    fiscales)
+                                    fiscales, pagado=_lo_pagado(orden))
     if ya_resuelto:  # (afuera: la transacción ya se cerró y soltó las trabas)
         return revisar_cobro(usuario, llave, comercio_id, cobro_id, tareas)
     return _cobro_para_la_pagina({**cobro, "estado": "pagado", "venta_id": venta["id"]}, venta)
 
 
+def _lo_pagado(orden: dict) -> Decimal | None:
+    """Cuánto dice Mercado Pago que se pagó (o, si no lo manda, el total de la orden). None si no manda ninguno."""
+    for campo in ("total_paid_amount", "total_amount"):
+        valor = orden.get(campo)
+        if valor not in (None, ""):
+            try:
+                return Decimal(str(valor))
+            except ArithmeticError:
+                return None
+    return None
+
+
+def _abrir_cobro(cofre: Cofre, comercio_id: int, sobre: str, tabla: str, de_antes: str) -> dict:
+    """Un sobre del cobro, abierto. Los cobros de antes de atar los sobres a su fila (v1) se cerraban como venta."""
+    return cofre.abrir(de_antes if sobre.startswith("v1:") else tabla, {"comercio_id": comercio_id, "sobre": sobre})
+
+
 def _guardar_pagado(viaje, claves, llave, comercio, cobro, cajas, filas, ids, fichas, tareas, email_cuenta: str,
-                    fiscales: list[dict] | None = None) -> dict:
+                    fiscales: list[dict] | None = None, pagado: Decimal | None = None) -> dict:
     """Guarda la venta del cobro pagado y marca el cobro, todo junto (el comercio y el cobro ya están trabados).
     Si el comercio factura al cobrar, también su factura (en el mismo viaje, ver ventas.guardar)."""
     comercio_id = comercio["id"]
     cofre = Cofre(viaje.con, llave, claves)
     cofre.comercio_ya_leido(comercio_id)
     productos = abrir_productos(cofre, filas, ids)
+    # Los sobres del cobro se abren y se vuelven a cerrar para la venta (nunca se copian). Y la venta se guarda solo
+    # si Mercado Pago cobró EXACTAMENTE su total: si alguien cambió el sobre del cobro en la base mientras el cliente
+    # pagaba, la venta no queda "pagada" por un monto que no entró (auditoría, hallazgo medio 12).
+    cuentas = _abrir_cobro(cofre, comercio_id, cobro["sobre"], "cobros_mp", "ventas")
+    if pagado is not None and pagado.quantize(Decimal("0.01")) != Decimal(str(cuentas["total"])).quantize(Decimal("0.01")):
+        print(f"Mercado Pago: el cobro {cobro['id']} se pagó por {pagado} y la venta dice {cuentas['total']}", flush=True)
+        raise HTTPException(409, "Lo que cobró Mercado Pago no coincide con el total de la venta: no se guardó. Avisale a Nahuel.")
+    if pagado is None:
+        print(f"Mercado Pago: la orden del cobro {cobro['id']} no dice cuánto se pagó", flush=True)
+    renglones = []
+    for r in cobro["detalle"]:
+        d = _abrir_cobro(cofre, comercio_id, r["sobre"], "cobros_mp_detalle", "ventas_detalle")
+        renglones.append({"producto_id": r["producto_id"], "cantidad": r["cantidad"], "sobre": cofre.cerrar(
+            "ventas_detalle", comercio_id, {k: d[k] for k in ("nombre", "categoria", "precio_unitario", "costo_unitario")})})
+    sobre = cofre.cerrar("ventas", comercio_id, {k: cuentas[k] for k in ("subtotal", "descuento", "total", "promos", "diferencias")})
     # Si la caja se cerró mientras el cliente pagaba, la venta va a la caja en la que se cobró
     caja_id = cajas[0]["id"] if cajas else cobro["caja_id"]
     return guardar(
-        viaje, cofre, comercio, caja_id, productos, cobro["detalle"], cobro["sobre"], "mercadopago", cobro["vendido_por"],
+        viaje, cofre, comercio, caja_id, productos, renglones, sobre, "mercadopago", cobro["vendido_por"],
         fichas, tareas, email_cuenta,
         ademas=((
             """update public.cobros_mp set estado = 'pagado',
