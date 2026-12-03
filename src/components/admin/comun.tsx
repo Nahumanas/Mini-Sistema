@@ -206,13 +206,14 @@ export function ConfirmarAccion({ confirmar, enviando, alCerrar, alConfirmar }: 
   confirmar: Confirmar;
   enviando: boolean;
   alCerrar: () => void;
-  alConfirmar: (confirmarEmail?: string) => void;
+  alConfirmar: (confirmarEmail?: string, facturasEntregadas?: boolean) => void;
 }) {
   const { tipo, cliente } = confirmar;
   const nombre = cliente.nombre || cliente.nombreDueno || cliente.email;
   // Borrar a un cliente que ya trabajó borra todos sus datos: hay que escribir su mail para confirmar
   const borraDatos = tipo === "borrar" && !invitacionSinUsar(cliente);
   const [escrito, setEscrito] = useState("");
+  const [facturasEntregadas, setFacturasEntregadas] = useState(false);
   const mailOk = escrito.trim().toLowerCase() === cliente.email.toLowerCase();
   const textos = {
     suspender: {
@@ -251,7 +252,7 @@ export function ConfirmarAccion({ confirmar, enviando, alCerrar, alConfirmar }: 
         <>
           <Boton variante="fantasma" onClick={alCerrar}>Cancelar</Boton>
           <Boton variante={tipo === "suspender" || tipo === "borrar" ? "peligro" : "primario"} data-principal
-            disabled={enviando || (borraDatos && !mailOk)} onClick={() => alConfirmar(borraDatos ? escrito.trim() : undefined)}>
+            disabled={enviando || (borraDatos && !mailOk)} onClick={() => alConfirmar(borraDatos ? escrito.trim() : undefined, borraDatos && facturasEntregadas)}>
             {enviando ? "Un momento…" : textos.boton}
           </Boton>
         </>
@@ -262,6 +263,18 @@ export function ConfirmarAccion({ confirmar, enviando, alCerrar, alConfirmar }: 
           <input id="confirmar-mail" value={escrito} onChange={(e) => setEscrito(e.target.value)} autoComplete="off" spellCheck={false}
             placeholder={cliente.email} className={claseInput} />
         </Campo>
+      )}
+      {borraDatos && (
+        <label className="mt-3 flex items-start gap-2.5 text-[15px]">
+          <input type="checkbox" checked={facturasEntregadas} onChange={(e) => setFacturasEntregadas(e.target.checked)}
+            className="mt-1 size-4 accent-[var(--primary-color)]" />
+          <span>
+            Ya tiene sus facturas
+            <span className="block text-sm text-texto-suave">
+              Solo hace falta si emitió facturas de producción (con CAE): que haya descargado el ZIP en Facturas, o que sepa que siguen en &quot;Mis Comprobantes&quot; de ARCA. De cada una queda un registro mínimo (número, CAE, fecha y total).
+            </span>
+          </span>
+        </label>
       )}
     </Dialogo>
   );

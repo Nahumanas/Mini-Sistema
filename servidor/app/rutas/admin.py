@@ -23,7 +23,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from psycopg import errors
 from pydantic import BaseModel, Field
 
-from .. import arca, config, cuenta_suspendida, facturacion
+from .. import arca, config, cuenta_suspendida, facturacion, salida
 from ..autenticacion import Usuario, usuario_actual
 from ..base import como_usuario, leer
 from ..formato import a_camel
@@ -65,6 +65,14 @@ def _llamar(usuario: Usuario, sql: str, params: tuple):
             ) from None
         if mensaje == "CONFIRMAR_MAIL":
             raise HTTPException(422, "Para borrarlo, escribí su mail exacto. Se borran todos sus datos y no se puede deshacer.") from None
+        if mensaje == "TIENE_FACTURAS":
+            n = int(error.diag.message_detail or "1")
+            raise HTTPException(
+                409,
+                f"Este cliente tiene {n} factura{'s' if n != 1 else ''} de producción con CAE. Antes de borrarlo, "
+                "asegurate de que las tenga: que descargue el ZIP en Facturas, o avisale que siguen en \"Mis "
+                "Comprobantes\" de ARCA. Después marcá \"Ya tiene sus facturas\" y borralo.",
+            ) from None
         if mensaje == "ES_ADMIN":
             raise HTTPException(409, "No podés borrar tu propia cuenta de administrador.") from None
         if mensaje == "CIFRADO":
@@ -254,11 +262,33 @@ def cambiar_ambiente(dueno_id: int, comercio_id: int, datos: Ambiente, admin: Us
             raise HTTPException(404, "Ese comercio todavía no cargó sus datos fiscales.") from None
         if mensaje == "CUIT_DE_OTRO_CLIENTE":
             otro = error.diag.message_detail or "otro cliente"
-            raise HTTPException(409, f"El CUIT {fila['cuit']} ya factura en producción para otro cliente ({otro}). Un "
-                                     "CUIT es de un solo cliente: revisá su constancia de inscripción en ARCA antes de "
-                                     "seguir.") from None
+            raise HTTPException(409, f"El CUIT {fila['cuit']} ya es de otro cliente ({otro}). Un CUIT es de un solo "
+                                     "cliente: revisá su constancia de inscripción en ARCA. Si de verdad es de este "
+                                     "cliente, asignáselo con \"Asignar CUIT\" y volvé a probar.") from None
+        if mensaje == "CUIT_EN_DISPUTA":
+            otros = error.diag.message_detail or "otro cliente"
+            raise HTTPException(409, f"El CUIT {fila['cuit']} también lo cargó otro cliente ({otros}). Mirá en ARCA de "
+                                     "quién es y asignáselo con \"Asignar CUIT\": hasta entonces ninguno de los dos "
+                                     "pasa a producción.") from None
         raise
     return {"ok": True, "ambiente": datos.ambiente, "verificado": verificado}
+
+
+class AsignarCuit(BaseModel):
+    duenoId: int | None = None  # None: lo libera (no saca a nadie de producción)
+
+
+@router.put("/cuits/{cuit}")
+def asignar_cuit(cuit: str, datos: AsignarCuit, admin: Usuario = Depends(administrador)):
+    """Dice de qué cliente es un CUIT (después de mirarlo en ARCA). Así se destraba un CUIT "en disputa" o el de un
+    cliente que se dio de baja y vuelve con otra cuenta."""
+    try:
+        _llamar(admin, "select privado.admin_asignar_cuit(%s, %s, %s)", (cuit, datos.duenoId, admin.email))
+    except errors.RaiseException as error:
+        if (error.diag.message_primary or "") == "CUIT_INVALIDO":
+            raise HTTPException(422, "El CUIT tiene que tener 11 números, sin guiones.") from None
+        raise
+    return {"ok": True, "cuit": cuit, "duenoId": datos.duenoId}
 
 
 class ComerciosPagos(BaseModel):
@@ -296,14 +326,18 @@ def _revisar_tipeo(email: str) -> None:
 
 class Borrar(BaseModel):
     confirmarEmail: str = Field(default="", max_length=200)
+    facturasEntregadas: bool = False  # el admin confirma que el cliente ya tiene sus facturas con CAE
 
 
 @router.post("/clientes/{dueno_id}/borrar")
 def borrar_cliente(dueno_id: int, datos: Borrar, admin: Usuario = Depends(administrador)):
     """Borra un cliente. Una invitación que no se usó (nunca entró, sin comercios) se borra directo.
     Un cliente que ya trabajó, solo si está suspendido y con su mail escrito para confirmar:
-    se borran TODOS sus datos y no se puede deshacer (la base lo revisa: privado.admin_borrar_cliente)."""
-    (fila,) = _llamar(admin, "select privado.admin_borrar_cliente(%s, %s) as email", (dueno_id, datos.confirmarEmail))
+    se borran TODOS sus datos y no se puede deshacer (la base lo revisa: privado.admin_borrar_cliente).
+    Si tiene facturas de producción con CAE, además hay que confirmar que ya las tiene; de cada una queda un
+    registro mínimo (número, CAE, fecha, total) en privado.facturas_archivadas."""
+    (fila,) = _llamar(admin, "select privado.admin_borrar_cliente(%s, %s, %s) as email",
+                      (dueno_id, datos.confirmarEmail, datos.facturasEntregadas))
     return {"ok": True, "email": fila["email"]}
 
 
@@ -326,7 +360,7 @@ def invitar_en_supabase(email: str, nombre: str) -> str:
         method="POST",
     )
     try:
-        with urllib.request.urlopen(pedido, timeout=15):
+        with salida.abrir(pedido, timeout=15):
             return "invitado"
     except urllib.error.HTTPError as error:
         try:
@@ -357,11 +391,13 @@ def invitar(datos: Plan, admin: Usuario = Depends(administrador)):
         _llamar(admin, "select privado.admin_guardar_cliente(%s, %s, %s, %s)", (email, datos.nombre, datos.plan, datos.vence))
     except HTTPException as error:
         if error.status_code == 404 and resultado == "ya_tenia_cuenta":
-            # Existe en Supabase pero sin ficha: se creó con "Create new user" y no con "Invite user"
+            # Existe en Supabase pero sin ficha: se creó con "Create new user" y no con "Invite user". Antes este
+            # mensaje traía un SQL para copiar con el mail adentro, y un mail con comillas lo podía cambiar (auditoría).
+            # Una cuenta que no se invitó no se "arregla" a mano: se borra y se invita de nuevo.
             raise HTTPException(
                 409,
-                "Ese mail ya existe en Supabase pero no fue invitado. En el SQL Editor corré: "
-                f"update auth.users set invited_at = now() where email = '{email}';",
+                "Ese mail ya existe en Supabase pero no fue invitado. Borralo en Supabase (Authentication → Users) "
+                "y volvé a invitarlo desde acá.",
             ) from None
         raise
     return {"ok": True, "resultado": resultado}

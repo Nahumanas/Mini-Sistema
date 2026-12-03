@@ -20,7 +20,7 @@ import urllib.request
 from email.message import EmailMessage
 from email.utils import formataddr
 
-from . import config
+from . import config, salida
 
 BREVO = "https://api.brevo.com/v3/smtp/email"
 
@@ -64,7 +64,7 @@ def _por_brevo(para: str, asunto: str, html: str, texto: str) -> None:
         headers={"api-key": config.BREVO_API_KEY, "Content-Type": "application/json", "Accept": "application/json"},
     )
     try:
-        with urllib.request.urlopen(pedido, timeout=10):
+        with salida.abrir(pedido, timeout=10):
             pass
     except urllib.error.HTTPError as error:
         raise ErrorDeCorreo(f"Brevo contestó {error.code}") from None

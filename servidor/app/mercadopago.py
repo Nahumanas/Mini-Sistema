@@ -25,7 +25,7 @@ from decimal import Decimal
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from . import cifrado
+from . import cifrado, salida
 from .cifrado import LARGO_NONCE, VERSION, b64, de_b64
 
 DIRECCION = "https://api.mercadopago.com"
@@ -91,7 +91,7 @@ def llamar(token: str, metodo: str, ruta: str, cuerpo: dict | None = None, idemp
         data=json.dumps(cuerpo).encode() if cuerpo is not None else None,
     )
     try:
-        with urllib.request.urlopen(pedido, timeout=15) as respuesta:
+        with salida.abrir(pedido, timeout=15) as respuesta:
             return json.load(respuesta)
     except urllib.error.HTTPError as error:
         detalle = error.read()[:500].decode(errors="replace")

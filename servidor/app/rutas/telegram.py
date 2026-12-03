@@ -4,6 +4,7 @@ Todo esto es solo para el jefe: pide la llave de jefe (la que da el PIN), no la 
 """
 
 from fastapi import APIRouter, Depends, HTTPException
+from psycopg.types.json import Jsonb
 from pydantic import BaseModel
 
 from .. import telegram
@@ -56,41 +57,60 @@ def estado(usuario: Usuario = Depends(usuario_actual), _jefe: Llave = Depends(je
 
 @router.post("/yo/telegram/enlace")
 def enlace(usuario: Usuario = Depends(usuario_actual), _jefe: Llave = Depends(jefe)):
-    """El enlace que abre el bot en Telegram con el código de este jefe (sirve unos 10 minutos)."""
+    """El enlace que abre el bot en Telegram con un código nuevo de este jefe (sirve 5 minutos y una sola vez)."""
     _sin_bot()
     try:
         bot = telegram.nombre_del_bot()
     except ErrorDeTelegram as error:
         print(f"Telegram (getMe): {error}", flush=True)
         raise HTTPException(502, SIN_TELEGRAM) from None
-    return {"enlace": f"https://t.me/{bot}?start={telegram.codigo_de_enlace(usuario.id)}", "bot": bot}
+    codigo = telegram.nuevo_codigo()
+    with como_usuario(usuario) as con:
+        con.execute("select privado.telegram_nuevo_enlace(%s, %s)", (telegram.huella(codigo), telegram.MINUTOS_CODIGO))
+    return {"enlace": f"https://t.me/{bot}?start={codigo}", "bot": bot}
 
 
 @router.post("/yo/telegram/confirmar")
 def confirmar(usuario: Usuario = Depends(usuario_actual), _jefe: Llave = Depends(jefe)):
-    """Busca el "Iniciar" que el jefe apretó en el bot y guarda ese chat en su ficha."""
+    """Lee los mensajes nuevos del bot y, si el "Iniciar" de este jefe llegó desde un solo chat, lo guarda."""
     _sin_bot()
     try:
-        chat = telegram.buscar_chat(telegram.codigos_validos(usuario.id))
+        with como_usuario(usuario) as con:
+            # Mientras se lee la cola, la fila queda trabada: otro confirmar espera y sigue desde donde quedó este
+            desde = con.execute("select privado.telegram_cola_tomar(%s) as n", (telegram.bot_id(),)).fetchone()["n"]
+            proximo, inicios = telegram.leer_cola(desde)
+            con.execute("select privado.telegram_cola_anotar(%s, %s, %s)", (telegram.bot_id(), proximo, Jsonb(inicios)))
     except ErrorDeTelegram as error:
         print(f"Telegram (getUpdates): {error}", flush=True)
         raise HTTPException(502, SIN_TELEGRAM) from None
-    if chat is None:
+    with como_usuario(usuario) as con:
+        r = con.execute("select * from privado.telegram_confirmar()").fetchone()
+    if r["estado"] == "VENCIDO":
+        raise HTTPException(410, "El enlace venció (sirve 5 minutos). Tocá \"Conectar Telegram\" otra vez para pedir uno nuevo.")
+    if r["estado"] == "ESPERANDO":
         raise HTTPException(
             404, "Todavía no llegó tu mensaje al bot. En Telegram apretá \"Iniciar\" y después volvé a tocar \"Ya apreté Iniciar\"."
         )
-    nombre = " ".join(x for x in (chat.get("first_name"), chat.get("last_name")) if x)[:100]
-    with como_usuario(usuario) as con:
-        ficha = con.execute(
-            """update public.duenos set telegram_chat_id = %s, telegram_nombre = %s where usuario_id = %s
-               returning id, telegram_chat_id, telegram_nombre, avisos""",
-            (int(chat["id"]), nombre, usuario.id),
-        ).fetchone()
+    if r["estado"] == "VARIOS":
+        raise HTTPException(
+            409, "Ese enlace se abrió desde dos Telegram distintos, así que no conectamos ninguno. Pedí un enlace nuevo "
+                 "y abrilo solo en tu celular (no lo compartas ni lo dejes a la vista)."
+        )
+    chat = int(r["chat_id"])
+    anterior = r["chat_anterior"]
+    if anterior is not None and int(anterior) != chat:
+        # El aviso va al chat VIEJO: si quien conectó el nuevo no es el jefe, el jefe se entera por donde ya lo leía
+        try:
+            telegram.enviar(int(anterior), "⚠️ <b>Tus avisos de Mantenete ahora van a otro Telegram</b>"
+                            f" ({texto(r['nombre'] or 'sin nombre')}). Si no fuiste vos, entrá a Mantenete con tu PIN, "
+                            "desconectá Telegram en Configuración y avisale a Nahuel.")
+        except ErrorDeTelegram as error:
+            print(f"Telegram (aviso al chat anterior): {error}", flush=True)
     try:
-        telegram.enviar(int(chat["id"]), "✅ <b>¡Listo!</b> Desde ahora te llegan acá los avisos de Mantenete.")
+        telegram.enviar(chat, "✅ <b>¡Listo!</b> Desde ahora te llegan acá los avisos de Mantenete.")
     except ErrorDeTelegram as error:
         print(f"Telegram (bienvenida): {error}", flush=True)
-    return _estado(ficha)
+    return _estado(_ficha(usuario))
 
 
 class Avisos(BaseModel):

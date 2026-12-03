@@ -545,8 +545,12 @@ export const apiAdmin = {
     pedir<{ ok: true; cantidad: number }>(`/admin/clientes/${duenoId}/comercios-pagos`, "PUT", { cantidad }),
   // Una invitación que nunca se usó (por ejemplo, un mail mal escrito) se borra directo. Un cliente que ya trabajó,
   // solo si está suspendido y con su mail escrito para confirmar: se borran TODOS sus datos (la base lo revisa).
-  borrarCliente: (duenoId: number, confirmarEmail = "") =>
-    pedir<{ ok: true; email: string }>(`/admin/clientes/${duenoId}/borrar`, "POST", { confirmarEmail }),
+  // Si tiene facturas de producción con CAE, además hay que confirmar que ya las tiene (facturasEntregadas).
+  borrarCliente: (duenoId: number, confirmarEmail = "", facturasEntregadas = false) =>
+    pedir<{ ok: true; email: string }>(`/admin/clientes/${duenoId}/borrar`, "POST", { confirmarEmail, facturasEntregadas }),
+  /** De qué cliente es un CUIT (después de mirarlo en ARCA). Destraba un CUIT que cargaron dos clientes. */
+  asignarCuit: (cuit: string, duenoId: number) =>
+    pedir<{ ok: true; cuit: string; duenoId: number }>(`/admin/cuits/${cuit}`, "PUT", { duenoId }),
 };
 
 /** La página del socio (sin cuenta): el link del gimnasio y su DNI. */

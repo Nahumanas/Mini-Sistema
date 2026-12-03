@@ -151,7 +151,8 @@ def test_invitar(cliente, monkeypatch):
     _psql("-d", BASE, "-c", f"insert into auth.users (id, email) values ('{uuid.uuid4()}', 'creado-a-mano@gmail.com')")
     monkeypatch.setattr(rutas_admin, "invitar_en_supabase", lambda e, n: "ya_tenia_cuenta")
     r = cliente.post("/admin/clientes/invitar", json={**datos, "email": "creado-a-mano@gmail.com"}, headers=admin)
-    assert r.status_code == 409 and "invited_at" in r.json()["detail"]
+    # (antes el mensaje traía un SQL para copiar con el mail adentro: un mail con comillas lo cambiaba)
+    assert r.status_code == 409 and "Borralo en Supabase" in r.json()["detail"] and "invited_at" not in r.json()["detail"]
 
 
 def test_mail_mal_escrito_y_borrar_invitacion(cliente, monkeypatch):

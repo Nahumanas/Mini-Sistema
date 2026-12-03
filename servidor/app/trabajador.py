@@ -70,7 +70,7 @@ def una_vuelta(limite: int = TANDA) -> int:
     for f in tomadas:
         por_turno[facturacion.clave_turno(f)].append(f)
     with ThreadPoolExecutor(max_workers=min(LUGARES, len(por_turno)), thread_name_prefix="factura") as hilos:
-        list(hilos.map(lambda fila: [mandar(f) for f in fila], por_turno.values()))
+        list(hilos.map(lambda fila: [_mandar_sin_cortar(f) for f in fila], por_turno.values()))
     return len(tomadas)
 
 
@@ -99,6 +99,16 @@ def mandar(f: dict) -> dict | None:
         _avisar(quedo)
         cambios["avisada"] = _ahora()
     return facturacion.guardar(TRABAJADOR, quedo["id"], **cambios) if cambios else quedo
+
+
+def _mandar_sin_cortar(f: dict) -> dict | None:
+    """Una factura que falla de una forma inesperada (por ejemplo, la borraron mientras salía) no frena a las que
+    siguen en el mismo punto de venta: se anota y se sigue."""
+    try:
+        return mandar(f)
+    except Exception as error:  # noqa: BLE001
+        print(f"Trabajador, factura {f['id']}: {type(error).__name__}", flush=True)
+        return None
 
 
 def _reprogramar(factura_id: int, cuando: datetime) -> None:
@@ -184,6 +194,17 @@ def mensaje_numeracion(fila: dict, ultimo_arca: int) -> str:
     ])
 
 
+def mensaje_sin_control(fila: dict) -> str:
+    tipo = "facturas C" if fila["cbte_tipo"] == arca.FACTURA_C else "notas de crédito C"
+    donde = "ARCA" if fila["ambiente"] == arca.PRODUCCION else "el ARCA de prueba"
+    return "\n".join([
+        "⚠️ <b>Control de facturas de las 22 h</b>",
+        f"Hoy no se pudo comparar la numeración de las {tipo} del punto de venta {fila['punto_venta']} con {donde} "
+        f"({texto(fila['comercios'])}). Mañana se vuelve a intentar solo.",
+        "Si se repite varios días, avisale a Nahuel: puede ser que la autorización en ARCA se haya dado de baja.",
+    ])
+
+
 def controlar() -> list[tuple[int, str]]:
     """El control del día: manda lo que esté para salir, le avisa a cada jefe lo que quedó sin resolver y compara
     la numeración de cada punto de venta con la de ARCA (si ARCA tiene más números, hay un comprobante que Mantenete
@@ -202,14 +223,23 @@ def controlar() -> list[tuple[int, str]]:
             continue
         try:
             acceso = facturacion.ticket(TRABAJADOR, ambiente)
-            for n in propias:
+        except Exception as error:  # noqa: BLE001  (sin ticket no se puede comparar nada de este ambiente)
+            print(f"Control de facturas ({ambiente}): no se pudo pedir el ticket a ARCA ({type(error).__name__}: {error})", flush=True)
+            continue
+        # Cada punto de venta por separado: si ARCA falla con uno (CUIT dado de baja, delegación revocada, se cortó
+        # la conexión), se anota, se le avisa a ESE jefe y se sigue con los demás comercios.
+        for n in propias:
+            try:
                 ultimo = arca.ultimo_autorizado(acceso, n["cuit"], n["punto_venta"], n["cbte_tipo"])
-                if ultimo != n["ultimo"]:
-                    print(f"Control de facturas ({ambiente}): {n['cuit']} PV {n['punto_venta']} tipo {n['cbte_tipo']}: "
-                          f"ARCA {ultimo}, Mantenete {n['ultimo']}", flush=True)
-                    avisos += [(chat, mensaje_numeracion(n, ultimo)) for chat in n["chats"]]
-        except arca.ErrorDeArca as error:
-            print(f"Control de facturas ({ambiente}): no se pudo comparar con ARCA ({error})", flush=True)
+            except Exception as error:  # noqa: BLE001
+                print(f"Control de facturas ({ambiente}): {n['cuit']} PV {n['punto_venta']} tipo {n['cbte_tipo']}: "
+                      f"no se pudo comparar con ARCA ({type(error).__name__}: {error})", flush=True)
+                avisos += [(chat, mensaje_sin_control(n)) for chat in n["chats"]]
+                continue
+            if ultimo != n["ultimo"]:
+                print(f"Control de facturas ({ambiente}): {n['cuit']} PV {n['punto_venta']} tipo {n['cbte_tipo']}: "
+                      f"ARCA {ultimo}, Mantenete {n['ultimo']}", flush=True)
+                avisos += [(chat, mensaje_numeracion(n, ultimo)) for chat in n["chats"]]
 
     if telegram.configurado():
         for chat, mensaje in avisos:

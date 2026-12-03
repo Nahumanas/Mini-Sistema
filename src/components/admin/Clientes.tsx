@@ -37,13 +37,13 @@ export function Clientes() {
     return n;
   }, [clientes]);
 
-  async function confirmarAccion(confirmarEmail?: string) {
+  async function confirmarAccion(confirmarEmail?: string, facturasEntregadas = false) {
     if (!confirmar) return;
     const { tipo, cliente } = confirmar;
     const nombre = cliente.nombre || cliente.email;
     const ok =
       tipo === "borrar"
-        ? await hacer(() => apiAdmin.borrarCliente(cliente.duenoId, confirmarEmail), `Listo: se borró ${cliente.email}.`)
+        ? await hacer(() => apiAdmin.borrarCliente(cliente.duenoId, confirmarEmail, facturasEntregadas), `Listo: se borró ${cliente.email}.`)
         : tipo === "pin"
         ? await hacer(() => apiAdmin.resetearPin(cliente.duenoId), `Listo: ${nombre} elige un PIN nuevo la próxima vez que entre.`)
         : await hacer(
