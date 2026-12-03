@@ -184,7 +184,25 @@ def _anotar_inexistente(codigo: str) -> None:
         _inexistentes.pop(codigo, None)
 
 
-def _socio(con, cofre: Cofre, comercio_id: int, dni_escrito: str, codigo: str, quien: str, trabar: bool = False) -> dict:
+def _antes_de_la_base(codigo: str, quien: str) -> None:
+    """Las trabas por DNIs equivocados (de ese celular y de ese gimnasio), antes de pedir una conexión a la base:
+    un celular frenado no ocupa ninguna de las 20 que comparten todos los comercios."""
+    revisar_traba(f"web|{codigo}|{quien}", "el DNI")
+    _revisar_freno(codigo)
+
+
+def _socio_trabado(con, cofre: Cofre, socio_id: int) -> dict:
+    """El socio otra vez, ahora trabado (con el gimnasio ya trabado): nadie cambia su cuota mientras reserva."""
+    fila = con.execute("select * from public.socios where id = %s for update", (socio_id,)).fetchone()
+    if fila is None:
+        raise HTTPException(404, NO_SOCIO)
+    socio = cofre.abrir("socios", fila)
+    if not socio["activo"]:
+        raise HTTPException(409, "Tu ficha está dada de baja. Consultá en la recepción.")
+    return socio
+
+
+def _socio(con, cofre: Cofre, comercio_id: int, dni_escrito: str, codigo: str, quien: str) -> dict:
     """El socio de ese DNI. Cuenta los DNIs que no existen (por celular y por gimnasio)."""
     traba = f"web|{codigo}|{quien}"
     revisar_traba(traba, "el DNI")
@@ -193,7 +211,7 @@ def _socio(con, cofre: Cofre, comercio_id: int, dni_escrito: str, codigo: str, q
     fila = None
     if re.fullmatch(r"\d{6,9}", dni):
         fila = con.execute(
-            "select * from public.socios where comercio_id = %s and huella_dni = %s" + (" for update" if trabar else ""),
+            "select * from public.socios where comercio_id = %s and huella_dni = %s",
             (comercio_id, cofre.huella(comercio_id, "socios.dni", dni)),
         ).fetchone()
     if fila is None:
@@ -304,9 +322,11 @@ def gimnasio_del_link(codigo: str):
 @router.post("/web/{codigo}/entrar")
 def entrar(codigo: str, datos: Dni, pedido: Request):
     dueno, llave, gimnasio = _abrir_link(codigo)
+    quien = _quien(pedido)
+    _antes_de_la_base(codigo, quien)
     with como_usuario(dueno) as con:
         cofre = Cofre(con, llave)
-        socio = _socio(con, cofre, gimnasio["id"], datos.dni, codigo, _quien(pedido))
+        socio = _socio(con, cofre, gimnasio["id"], datos.dni, codigo, quien)
         return _panel(con, cofre, gimnasio, socio)
 
 
@@ -320,10 +340,15 @@ def reservar(codigo: str, datos: Reservar, pedido: Request):
     hoy = g.hoy()
     if not hoy <= fecha < hoy + timedelta(days=DIAS):
         raise HTTPException(409, f"Desde acá se reserva para los próximos {DIAS} días.")
+    quien = _quien(pedido)
+    _antes_de_la_base(codigo, quien)
     with como_usuario(dueno) as con:
         cofre = Cofre(con, llave)
+        # Primero el DNI (sin trabar nada): un DNI equivocado no traba el gimnasio, que es lo que usan las ventas,
+        # la caja y la recepción. Recién con un socio de verdad se traba, en el mismo orden que la recepción.
+        socio_id = _socio(con, cofre, gimnasio["id"], datos.dni, codigo, quien)["id"]
         cofre.comercio(gimnasio["id"], bloquear=True)  # como en la recepción: nadie más da el mismo lugar
-        socio = _socio(con, cofre, gimnasio["id"], datos.dni, codigo, _quien(pedido), trabar=True)
+        socio = _socio_trabado(con, cofre, socio_id)
         clase = con.execute(
             "select * from public.clases where id = %s and comercio_id = %s and activa", (datos.claseId, gimnasio["id"])
         ).fetchone()
@@ -345,14 +370,19 @@ def reservar(codigo: str, datos: Reservar, pedido: Request):
 @router.post("/web/{codigo}/cancelar")
 def cancelar_reserva(codigo: str, datos: Cancelar, pedido: Request):
     dueno, llave, gimnasio = _abrir_link(codigo)
+    quien = _quien(pedido)
+    _antes_de_la_base(codigo, quien)
     with como_usuario(dueno) as con:
         cofre = Cofre(con, llave)
+        # El DNI y que la reserva sea suya, antes de trabar el gimnasio (ver reservar)
+        socio_id = _socio(con, cofre, gimnasio["id"], datos.dni, codigo, quien)["id"]
         if con.execute(
-            "select 1 from public.reservas where id = %s and comercio_id = %s", (datos.reservaId, gimnasio["id"])
+            "select 1 from public.reservas where id = %s and comercio_id = %s and socio_id = %s",
+            (datos.reservaId, gimnasio["id"], socio_id),
         ).fetchone() is None:
             raise HTTPException(404, "No se encontró esa reserva.")
         reserva = _reserva_trabada(con, cofre, datos.reservaId)  # traba el gimnasio
-        socio = _socio(con, cofre, gimnasio["id"], datos.dni, codigo, _quien(pedido), trabar=True)
+        socio = _socio_trabado(con, cofre, socio_id)
         if reserva["socio_id"] != socio["id"]:
             raise HTTPException(404, "No se encontró esa reserva.")
         info = cancelar(con, cofre, reserva, HECHA_POR, None, Cambios())

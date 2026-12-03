@@ -80,6 +80,22 @@ export async function pedir<T>(ruta: string, metodo: Metodo = "GET", cuerpo?: un
   return (await respuesta.json()) as T;
 }
 
+/** Al salir: la API anula esa llave (aunque alguien se haya guardado una copia, ya no sirve). Se manda aunque la
+ *  página se esté yendo (keepalive) y nunca tira error: si no llega, la llave igual vence sola. */
+export async function anularLlave(llave: string) {
+  try {
+    const sesion = (await supabase()?.auth.getSession())?.data.session;
+    if (!API || !sesion) return;
+    await fetch(`${API}/yo/salir`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${sesion.access_token}`, "X-Llave": llave },
+      keepalive: true,
+    });
+  } catch {
+    // sin internet: vence sola (a las 4 horas la del jefe)
+  }
+}
+
 /** Un pedido SIN cuenta: lo usa la página del socio del gimnasio (entra con el link y su DNI). */
 async function pedirSinCuenta<T>(ruta: string, metodo: Metodo = "GET", cuerpo?: unknown): Promise<T> {
   if (!API) throw new ErrorDeApi("Las reservas desde el celular todavía no están listas.", 0);
@@ -122,10 +138,14 @@ export type PanelSocio = {
 
 /** Lo que trae /inicio: todo lo del dueño que la página necesita al entrar
  * (ventas, cajas, compras, gastos, retiros, reservas y entradas de los últimos 2 meses; cuotas del último año). */
+export type BajaSinCambiarCodigo = { comercioId: number; nombre: string; dadoDeBaja: string };
+
 export type DatosDeInicio = {
   dueno: { nombre: string; email: string; pinConfigurado: boolean; cifradoActivo?: boolean } & Partial<EstadoDeCuenta>;
   /** Los comercios que ya tienen código de empleados, y desde cuándo (sin código, con el cifrado activado, no entra nadie como empleado). */
   codigos?: { comercioId: number; codigoCambiado: string }[];
+  /** Solo al jefe: empleados dados de baja después del último cambio de código (saben el código: hay que cambiarlo). */
+  bajasSinCambiarCodigo?: BajaSinCambiarCodigo[];
   comercios: Comercio[];
   empleados: Empleado[];
   productos: Producto[];

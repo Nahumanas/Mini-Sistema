@@ -38,5 +38,8 @@ export async function entrarConCodigo(comercioId: number, codigo: string, nombre
 export async function elegirCodigo(comercioId: number, pin: string, codigo: string, repetido: string) {
   validarCodigoNuevo(codigo, repetido, pin);
   const r = await api.cambiarCodigo(comercioId, pin, codigo);
-  useDatos.setState((s) => ({ codigos: { ...s.codigos, [comercioId]: r.codigoCambiado } }));
+  useDatos.setState((s) => ({
+    codigos: { ...s.codigos, [comercioId]: r.codigoCambiado },
+    bajasSinCambiarCodigo: s.bajasSinCambiarCodigo.filter((b) => b.comercioId !== comercioId), // ya no sirve el que sabían
+  }));
 }

@@ -42,11 +42,16 @@ def inicio(usuario: Usuario = Depends(usuario_actual), llave: Llave | None = Dep
         # Qué comercios ya tienen código de empleados (cifrado): sin código, el empleado no puede entrar
         ("select comercio_id, codigo_cambiado from public.claves_comercio where codigo_cambiado is not null order by comercio_id",
          None),
+        # Empleados dados de baja DESPUÉS del último cambio de código: saben el código y podrían entrar escribiendo
+        # el nombre de un compañero. Solo para el jefe (el Inicio le recuerda cambiarlo).
+        ("""select e.comercio_id, e.nombre, e.dado_de_baja from public.empleados e
+            join public.claves_comercio k on k.comercio_id = e.comercio_id
+            where not e.activo and e.dado_de_baja > k.codigo_cambiado order by e.dado_de_baja""", None),
     ]
     datos = _consultas(llave) if llave is not None else {}
     with en_viajes(usuario) as viaje:
         filas = viaje(*basicas, *datos.values(), terminar=True)
-    dueno_filas, comercios, empleados, codigos = filas[:4]
+    dueno_filas, comercios, empleados, codigos, bajas = filas[:5]
     if not dueno_filas:
         raise HTTPException(403, SIN_CUENTA)
     dueno = dueno_filas[0]
@@ -63,11 +68,12 @@ def inicio(usuario: Usuario = Depends(usuario_actual), llave: Llave | None = Dep
         "codigos": [a_camel(f) for f in codigos],
         "comercios": [a_camel(f) for f in comercios],
         "empleados": [a_camel(f) for f in empleados],
+        "bajasSinCambiarCodigo": [a_camel(f) for f in bajas] if llave is not None and llave.dueno is not None else [],
         **{k: [] for k in CIFRADAS},
     }
     if llave is None or not dueno["cifrado_activo"]:
         return resultado
-    leidas = dict(zip(datos, filas[4:]))
+    leidas = dict(zip(datos, filas[5:]))
     claves = leidas.pop("claves")
     if llave.dueno is not None and {c["id"] for c in comercios} - {f["comercio_id"] for f in claves}:
         # Un comercio sin clave (no debería pasar: se crea con el comercio o al activar el cifrado): se le crea ahora

@@ -8,7 +8,10 @@ Cómo funciona:
     "enviando" de la etapa 1 (facturacion.py): aunque dos la mandaran, ARCA no la factura dos veces.
   · Manda de a una por punto de venta (en orden, así los números siguen el orden de las ventas) y hasta LUGARES
     puntos de venta a la vez (un comercio con ARCA lento no frena a los demás).
-  · Si ARCA no contesta o da un error, la reintenta a los 1, 2, 5, 10 y 30 minutos, y después cada 30.
+  · Si ARCA no contesta o da un error, la reintenta a los 1, 2, 5, 10 y 30 minutos, y después cada 30. Después de
+    INTENTOS_LARGOS intentos (unas 9 horas), cada 2 horas: una factura que falla siempre no ocupa la cola.
+  · Toma hasta 4 facturas por comercio en cada vuelta (privado.trabajador_tomar): un comercio con mucha cola no
+    deja esperando a los demás.
   · Si ARCA la rechaza, o va AVISAR_DESPUES_DE intentos sin salir, le avisa al jefe por Telegram (una sola vez).
   · A las 22 h (hora argentina) hace el control del día (controlar).
 
@@ -34,6 +37,8 @@ from .formato import ARGENTINA
 from .telegram import texto
 
 ESPERAS_MINUTOS = (1, 2, 5, 10, 30)  # después de cada intento fallido (el último se repite)
+INTENTOS_LARGOS = 20  # desde acá, cada ESPERA_LARGA_MINUTOS
+ESPERA_LARGA_MINUTOS = 120
 AVISAR_DESPUES_DE = 5  # intentos sin salir
 TANDA = 20  # cuántas toma por vuelta
 LUGARES = 4  # cuántos puntos de venta manda a la vez
@@ -47,6 +52,8 @@ TRABAJADOR = facturacion.TRABAJADOR
 
 def espera(intentos: int) -> timedelta:
     """Cuánto esperar para el próximo intento, según cuántos van."""
+    if intentos >= INTENTOS_LARGOS:
+        return timedelta(minutes=ESPERA_LARGA_MINUTOS)
     return timedelta(minutes=ESPERAS_MINUTOS[min(max(intentos, 1), len(ESPERAS_MINUTOS)) - 1])
 
 

@@ -118,7 +118,41 @@ def llave_opcional(usuario: Usuario = Depends(usuario_actual), x_llave: str | No
     if llave.version is None or llave.version != version_actual(usuario, llave):
         # Cambió el PIN, el código de empleados o dieron de baja al empleado (o es una llave de antes de las versiones)
         raise HTTPException(423, VOLVER_A_PONER)
+    if llave.id and anulada(usuario, llave.id):
+        # Alguien tocó "Salir" con esta llave: aunque se haya guardado una copia, ya no sirve
+        raise HTTPException(423, VOLVER_A_PONER)
     return llave
+
+
+# ---------------------------------------------------------------- llaves anuladas al "Salir" (prioridad 5)
+# Al salir, la página pide anular la llave del turno (anular). Queda en la base (privado.llaves_anuladas) hasta la
+# hora en que habría vencido sola. Para no preguntarle a la base en cada pedido, la lista se recuerda unos
+# segundos; las que anula este mismo servidor se cortan al instante (y las de otro, en esos segundos como mucho).
+_ANULADAS_SEGUNDOS = 30
+_anuladas: dict[str, object] = {"ids": frozenset(), "hasta": 0.0}
+_propias: dict[str, int] = {}  # las que anuló este servidor → cuándo habrían vencido (segundos desde 1970)
+
+
+def anulada(usuario: Usuario, llave_id: str) -> bool:
+    if llave_id in _propias:
+        return True
+    if _anuladas["hasta"] <= time.monotonic():
+        (filas,) = leer(usuario, ("select id from privado.llaves_anuladas_vigentes() as id", None))
+        _anuladas["ids"] = frozenset(f["id"] for f in filas)
+        _anuladas["hasta"] = time.monotonic() + _ANULADAS_SEGUNDOS
+    return llave_id in _anuladas["ids"]
+
+
+def anular(usuario: Usuario, llave: Llave) -> None:
+    """Esta llave deja de servir ya (la de otras compus o pestañas del mismo jefe, no)."""
+    if not llave.id:
+        return
+    with como_usuario(usuario) as con:
+        con.execute("select privado.llave_anular(%s, to_timestamp(%s))", (llave.id, llave.vence))
+    ahora = time.time()
+    for vieja in [i for i, vence in _propias.items() if vence <= ahora]:
+        _propias.pop(vieja, None)
+    _propias[llave.id] = llave.vence
 
 
 # ---------------------------------------------------------------- versión de las llaves (migración 20261202100000)

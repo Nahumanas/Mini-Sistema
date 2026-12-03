@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, ArrowRight, BarChart3, CalendarDays, Check, ClipboardList, CreditCard, DoorOpen, Package, Receipt, TriangleAlert, Users, Wallet } from "lucide-react";
+import { ArrowLeft, ArrowRight, BarChart3, CalendarDays, Check, ClipboardList, CreditCard, DoorOpen, KeyRound, Package, Receipt, TriangleAlert, Users, Wallet } from "lucide-react";
 import { cambio, conStockBajo, porDia, rango, rankingProductos, resumen, tandasVencidas, ventasEntre } from "@/lib/calculos";
 import { ddmm, diaDeLaSemana, hora, hoy, sumarDias } from "@/lib/fechas";
 import { pesos } from "@/lib/formato";
@@ -312,6 +312,7 @@ function VistaComercio({ comercio }: { comercio: Comercio }) {
       </div>
 
       <ParaRevisar comercio={comercio} />
+      <CodigoPorCambiar comercio={comercio} />
 
       <div className="grid gap-6 lg:grid-cols-3">
         <Tarjeta titulo="Ventas de los últimos 30 días" className="lg:col-span-2">
@@ -337,6 +338,46 @@ function VistaComercio({ comercio }: { comercio: Comercio }) {
         </Tarjeta>
       </div>
     </div>
+  );
+}
+
+/**
+ * Empleados dados de baja después del último cambio del código de empleados: ya no pueden entrar con su nombre,
+ * pero saben el código y podrían escribir el de un compañero. Queda hasta que el jefe cambie el código.
+ */
+function CodigoPorCambiar({ comercio }: { comercio: Comercio }) {
+  const bajas = useDatos((s) => s.bajasSinCambiarCodigo).filter((b) => b.comercioId === comercio.id);
+  const elegir = useSesion((s) => s.elegir);
+  const router = useRouter();
+  if (!bajas.length) return null;
+  const nombres = [...new Set(bajas.map((b) => b.nombre))];
+  const lista = nombres.length === 1 ? nombres[0] : `${nombres.slice(0, -1).join(", ")} y ${nombres[nombres.length - 1]}`;
+  return (
+    <Tarjeta
+      titulo={
+        <span className="inline-flex items-center gap-2">
+          <KeyRound className="size-4 text-peligro" strokeWidth={1.75} />
+          Cambiá el código de empleados
+        </span>
+      }
+    >
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+        <p className="min-w-0 flex-1 text-sm text-texto-suave">
+          {lista} {nombres.length === 1 ? "ya no trabaja" : "ya no trabajan"} acá, pero {nombres.length === 1 ? "sabe" : "saben"} el código de {comercio.nombre}. Con el código y el nombre de un compañero se puede entrar.
+        </p>
+        <Boton
+          variante="secundario"
+          icono={KeyRound}
+          className="shrink-0"
+          onClick={() => {
+            elegir(comercio.id);
+            router.push("/mis-comercios");
+          }}
+        >
+          Cambiar el código
+        </Boton>
+      </div>
+    </Tarjeta>
   );
 }
 

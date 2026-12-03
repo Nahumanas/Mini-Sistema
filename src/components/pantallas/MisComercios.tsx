@@ -67,6 +67,7 @@ export function MisComercios() {
   const [errorEmpleado, setErrorEmpleado] = useState("");
   const [eligiendoA, setEligiendoA] = useState<Empleado | null>(null); // la ventana de "Qué ve Martina"
   const [dandoDeBaja, setDandoDeBaja] = useState<Empleado | null>(null); // la ventana de "¿Dar de baja a Martina?"
+  const [recienQuitado, setRecienQuitado] = useState<string | null>(null); // la ventana de "¿Cambiamos el código?"
   // Elegir qué ve cada empleado es una personalización (se cobra aparte): sin ella, todos ven lo del comercio
   const porEmpleado = usePermisosPorEmpleado();
 
@@ -311,7 +312,7 @@ export function MisComercios() {
       {dandoDeBaja && (
         <Dialogo
           titulo={`¿Dar de baja a ${dandoDeBaja.nombre}?`}
-          descripcion="Ya no va a poder entrar con su nombre. Lo que hizo (ventas y cajas) queda guardado con su nombre. Si dejó de trabajar, cambiá también el código de empleados."
+          descripcion="Ya no va a poder entrar con su nombre. Lo que hizo (ventas y cajas) queda guardado con su nombre."
           alCerrar={() => setDandoDeBaja(null)}
           pie={
             <>
@@ -321,10 +322,43 @@ export function MisComercios() {
                 variante="peligro"
                 icono={UserMinus}
                 onClick={async () => {
-                  if (await intentar(quitarEmpleado(dandoDeBaja.id), `Diste de baja a ${dandoDeBaja.nombre}.`)) setDandoDeBaja(null);
+                  const quitado = dandoDeBaja;
+                  if (await intentar(quitarEmpleado(quitado.id), `Diste de baja a ${quitado.nombre}.`)) {
+                    setDandoDeBaja(null);
+                    // Con código de empleados: sabe el código y podría entrar con el nombre de un compañero
+                    if (cifrado && useDatos.getState().codigos[comercio.id]) setRecienQuitado(quitado.nombre);
+                  }
                 }}
               >
                 Dar de baja
+              </Boton>
+            </>
+          }
+        />
+      )}
+
+      {recienQuitado && (
+        <Dialogo
+          titulo={`Quitaste a ${recienQuitado}`}
+          descripcion={`Ya no puede entrar con su nombre, pero sabe el código de empleados de ${comercio.nombre} y podría entrar escribiendo el nombre de un compañero. ¿Lo cambiamos?`}
+          alCerrar={() => setRecienQuitado(null)}
+          pie={
+            <>
+              <Boton variante="fantasma" onClick={() => setRecienQuitado(null)}>Más tarde</Boton>
+              <Boton
+                icono={KeyRound}
+                data-principal
+                onClick={() => {
+                  setRecienQuitado(null);
+                  // El cambio de código está más abajo en esta misma pantalla (pide el PIN de jefe)
+                  setTimeout(() => {
+                    const campo = document.getElementById("codigo-nuevo");
+                    campo?.scrollIntoView({ behavior: "smooth", block: "center" });
+                    campo?.focus({ preventScroll: true });
+                  }, 50);
+                }}
+              >
+                Cambiar el código ahora
               </Boton>
             </>
           }

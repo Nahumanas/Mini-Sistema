@@ -171,7 +171,8 @@ def quitar_empleado(empleado_id: int, usuario: Usuario = Depends(usuario_actual)
             raise HTTPException(404, "No existe ese empleado.")
         Cofre(con, llave).comercio(empleado["comercio_id"])  # la llave tiene que abrir ese comercio
         fila = con.execute(
-            "update public.empleados set activo = false where id = %s returning *", (empleado_id,)
+            # dado_de_baja: si el código de empleados no se cambia después, el Inicio del jefe se lo recuerda
+            "update public.empleados set activo = false, dado_de_baja = now() where id = %s returning *", (empleado_id,)
         ).fetchone()
     if fila is None:
         raise HTTPException(404, "No existe ese empleado.")

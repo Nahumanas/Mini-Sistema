@@ -180,12 +180,21 @@ def crear_orden(token: str, caja_mp: str, referencia: str, total: Decimal, descr
     }, idempotencia=referencia)
 
 
+def _orden(orden_id: str) -> str:
+    """El número de orden, tal cual va en la dirección. Solo letras, números, "-" y "_" (como los que da Mercado
+    Pago): una barra, un "?" o un ".." podrían mandar el pedido a otra dirección de la API, con la clave del
+    comercio. La base tiene el mismo control (cobros_mp_orden_mp_formato); este es por si acaso."""
+    if not isinstance(orden_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", orden_id):
+        raise ErrorDeMercadoPago("El número de orden de Mercado Pago no es válido.")
+    return orden_id
+
+
 def ver_orden(token: str, orden_id: str) -> dict:
-    return _pedir(token, "GET", f"/v1/orders/{orden_id}")
+    return _pedir(token, "GET", f"/v1/orders/{_orden(orden_id)}")
 
 
 def cancelar_orden(token: str, orden_id: str) -> dict:
-    return _pedir(token, "POST", f"/v1/orders/{orden_id}/cancel", idempotencia=str(uuid.uuid4()))
+    return _pedir(token, "POST", f"/v1/orders/{_orden(orden_id)}/cancel", idempotencia=str(uuid.uuid4()))
 
 
 def estado_de(orden: dict) -> str:

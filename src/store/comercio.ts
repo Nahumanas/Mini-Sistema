@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import { alPerderLaLlave, borrarLlave } from "@/lib/llave";
+import { anularLlave } from "@/lib/api";
+import { alPerderLaLlave, borrarLlave, llaveGuardada } from "@/lib/llave";
 import { buscarEmpleado } from "@/lib/navegacion";
 import type { Sesion } from "@/lib/tipos";
 import { useDatos } from "./datos";
@@ -21,7 +22,10 @@ type EstadoSesion = {
   comercioId: number;
   verTodos: boolean;
   ingresar: (sesion: Sesion) => void;
+  /** "Salir" (o la sesión del jefe que se cierra sola): borra la llave, la anula en la API y cierra las otras pestañas. */
   salir: () => void;
+  /** Cierra el turno solo en esta pestaña, sin anular la llave (cuando la llave ya no sirve o falta). */
+  cerrarAca: () => void;
   elegir: (id: number) => void;
   elegirTodos: () => void;
 };
@@ -36,7 +40,16 @@ export const useSesion = create<EstadoSesion>()(
       verTodos: true,
       ingresar: (sesion) => set({ sesion, comercioId: sesion.comercioId, verTodos: sesion.rol === "jefe", ultimoUso: Date.now() }),
       salir: () => {
-        borrarLlave(); // la llave del cifrado es del turno: se va con él
+        // La llave del cifrado es del turno: se va con él. Y se anula en la API: si alguien se guardó una copia
+        // (por ejemplo, la del jefe en la compu que comparte con los empleados), ya no sirve.
+        const llave = llaveGuardada();
+        if (llave) void anularLlave(llave);
+        borrarLlave();
+        set({ sesion: null });
+        avisarALasOtrasPestanas();
+      },
+      cerrarAca: () => {
+        borrarLlave();
         set({ sesion: null });
       },
       elegir: (comercioId) => set({ comercioId, verTodos: false }),
@@ -48,7 +61,33 @@ export const useSesion = create<EstadoSesion>()(
 
 // Si la API dice que la llave del cifrado ya no sirve (venció a las 12 horas), se cierra el turno y se vuelve a
 // pedir el PIN o el código (la cuenta de Gmail sigue abierta).
-alPerderLaLlave.avisar = () => useSesion.getState().salir();
+alPerderLaLlave.avisar = () => useSesion.getState().cerrarAca();
+
+// ---------------------------------------------------------------- las otras pestañas
+// Todas las pestañas de la compu usan la misma llave (localStorage). Cuando una sale, las demás también: si no,
+// la vista del jefe (con costos, cajas cerradas y configuración) seguía abierta en otra pestaña hasta recargarla.
+const CANAL = "mantenete-turno";
+let canal: BroadcastChannel | null = null;
+try {
+  if (typeof BroadcastChannel !== "undefined") {
+    canal = new BroadcastChannel(CANAL);
+    (canal as unknown as { unref?: () => void }).unref?.(); // (en las pruebas, que corren en Node: no lo deja colgado)
+    canal.onmessage = (evento) => {
+      // Solo se cierra acá: la llave ya la borró y anuló la pestaña que salió (y no se vuelve a avisar)
+      if (evento.data === "salio" && useSesion.getState().sesion) useSesion.setState({ sesion: null });
+    };
+  }
+} catch {
+  canal = null; // navegador viejo: cada pestaña se cierra sola al primer pedido (la llave ya no sirve)
+}
+
+function avisarALasOtrasPestanas() {
+  try {
+    canal?.postMessage("salio");
+  } catch {
+    // nada: sin canal, las otras pestañas se enteran en su próximo pedido
+  }
+}
 
 export function useEsJefe() {
   return useSesion((s) => s.sesion?.rol === "jefe");
