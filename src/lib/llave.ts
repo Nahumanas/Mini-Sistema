@@ -2,7 +2,8 @@
 //
 // Cuando el jefe pone su PIN (o el empleado el código del comercio), la API devuelve una llave: las claves que
 // abren los datos, metidas en un sobre que solo la API puede abrir. La página no la puede leer; solo la guarda
-// y la manda en cada pedido (encabezado X-Llave). Vence a las 12 horas y se borra al salir.
+// y la manda en cada pedido (encabezado X-Llave). Vence a las 12 horas (la del jefe, a las 4). Al salir se borra
+// y además se anula en la API (store/comercio.ts): una copia que alguien se haya guardado deja de servir.
 // Si la API contesta 423 ("bajo llave": falta, venció o no sirve), se borra y se vuelve a pedir el PIN o el código.
 
 const CLAVE = "mantenete-llave";

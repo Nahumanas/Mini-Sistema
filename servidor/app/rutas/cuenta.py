@@ -1,6 +1,6 @@
 import secrets
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field
 
 from .. import cifrado
@@ -8,7 +8,7 @@ from ..autenticacion import Usuario, usuario_actual
 from ..base import como_usuario, leer
 from ..formato import a_camel
 from ..llaves import (
-    CUENTA, FICHA, SIN_CUENTA, abrir_dueno_con_pin, ficha_de, ficha_del_dueno, olvidar_versiones, renovar_huella, respuesta,
+    CUENTA, FICHA, SIN_CUENTA, abrir_dueno_con_pin, anular, ficha_de, ficha_del_dueno, olvidar_versiones, renovar_huella, respuesta,
     sin_cambios,
 )
 from ..pin import ANOTAR, acierto, coincide, frenar_si_trabado, huella, intento, validar_pin_nuevo
@@ -96,4 +96,17 @@ def cambiar_pin(datos: CambioDePin, usuario: Usuario = Depends(usuario_actual)):
                 "update public.cifrado_duenos set sal_pin = %s, clave_pin = %s where dueno_id = %s", (*llaves_nuevas, ficha["id"])
             )  # (sube la versión de la llave: las del PIN viejo se cortan)
     olvidar_versiones()
+    return {"ok": True}
+
+
+@router.post("/yo/salir")
+def salir(usuario: Usuario = Depends(usuario_actual), x_llave: str | None = Header(default=None)):
+    """La página toca "Salir": la llave de ese turno (jefe o empleado) deja de servir ya, aunque alguien se haya
+    guardado una copia. Si la llave ya no servía (vencida, de otra cuenta), no hay nada que anular."""
+    if x_llave:
+        try:
+            llave = cifrado.abrir_llave(x_llave, usuario.id)
+        except cifrado.ClaveIncorrecta:
+            return {"ok": True}
+        anular(usuario, llave)
     return {"ok": True}

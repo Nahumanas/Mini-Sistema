@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse
 from psycopg import errors
 
 from . import config, cuenta_suspendida, trabajador
+from .limite import LimiteDeTamano
 from .base import cerrar_pool
 from .cifrado import FaltaConfigurar
 from .rutas import (admin, avisos_mail, caja, clases, comercios, compras, control, cuenta, devoluciones, exportar, facturas, inicio, mercadopago, productos, promos, reservas_web,
@@ -33,6 +34,9 @@ async def ciclo(_app: FastAPI):
 _sin_documentacion = {"docs_url": None, "redoc_url": None, "openapi_url": None} if config.EN_RENDER else {}
 app = FastAPI(title="Mantenete API", version="0.1.0", lifespan=ciclo, **_sin_documentacion)
 
+# Tope de tamaño de lo que llega (limite.py). Va antes que CORS en esta lista, o sea ADENTRO de CORS: así la
+# respuesta 413 también lleva los encabezados de CORS y la página puede mostrar el mensaje.
+app.add_middleware(LimiteDeTamano)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=config.ORIGENES_PERMITIDOS,

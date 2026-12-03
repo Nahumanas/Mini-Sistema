@@ -13,7 +13,8 @@ Cómo se organizan las claves (lo explica también la migración 20261101000000_
   probar los PIN uno por uno. La frase no usa pimienta: es larga (120 bits) y sirve aunque se pierda.
 - La "llave de sesión" es lo que la página guarda mientras el jefe o el empleado está adentro: las
   claves que abrió, en un sobre cifrado con SECRETO_SESION (también solo en Render). La página no la
-  puede leer ni cambiar; solo la devuelve en cada pedido (encabezado X-Llave). Vence a las 12 horas.
+  puede leer ni cambiar; solo la devuelve en cada pedido (encabezado X-Llave). Vence a las 12 horas (la del jefe,
+  a las 4) y se anula al tocar "Salir".
 """
 
 import base64
@@ -48,7 +49,10 @@ ARGON2_HILOS = 1
 # Cada cálculo usa ~46 MB: de a 2 a la vez para no pasarse de los 512 MB del servidor.
 _turnos_argon2 = threading.BoundedSemaphore(2)
 
-DURACION_LLAVE = 12 * 3600  # segundos
+DURACION_LLAVE = 12 * 3600  # segundos (la del empleado: atiende todo el día)
+# La del jefe dura menos: abre todo (costos, cajas cerradas, configuración) y la compu del local la comparte con
+# los empleados. Igual se corta antes si nadie la usa 30 minutos (la página) o si el jefe toca "Salir" (se anula).
+DURACION_LLAVE_JEFE = 4 * 3600
 LARGO_MAXIMO_LLAVE = 4096  # una llave más larga es trucha (y así nadie manda megas en el encabezado)
 
 LETRAS_FRASE = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # sin 0/O ni 1/I para no confundirse al copiarla
@@ -145,7 +149,10 @@ def derivar(secreto: str, sal: str, con_pimienta: bool) -> bytes:
         sal_bytes = de_b64(sal_b64)
     except (ValueError, KeyError) as error:
         raise ClaveIncorrecta("La sal guardada no tiene el formato esperado.") from error
-    if nombre != "argon2id" or len(sal_bytes) < 16 or memoria > 256 * 1024 or vueltas > 10 or hilos > 8:
+    # Topes cerca de lo que escribe nueva_sal (46 MiB, 1 vuelta, 1 hilo), con lugar para subirlo un poco: una sal
+    # tocada en la base no puede pedir 256 MiB u 8 hilos y trabar (o tirar) el servidor, que tiene 512 MB.
+    if (nombre != "argon2id" or len(sal_bytes) < 16 or not 8 * 1024 <= memoria <= 64 * 1024 or not 1 <= vueltas <= 4
+            or hilos != 1):
         raise ClaveIncorrecta("La sal guardada no tiene el formato esperado.")
     dato = unicodedata.normalize("NFKC", secreto).encode()
     if con_pimienta:
@@ -227,6 +234,9 @@ class Llave:
     # La versión de las credenciales con la que se abrió (migración 20261202100000): jefe → [cifrado_duenos.version_llave];
     # empleado → [claves_comercio.version_empleados, empleados.version_llave]. Si en la base cambió, la llave no sirve más.
     version: list[int] | None = None
+    # Un número al azar de cada llave: al "Salir" se anula ESTA (llaves.anular), sin tocar las de otras compus.
+    # "" en las llaves de antes de este cambio (vencen solas).
+    id: str = ""
 
     def __repr__(self) -> str:  # para que un print() o un error nunca muestre las claves
         return f"Llave(rol={self.rol}, comercios={sorted(self.comercios)}, claves=***)"
@@ -237,8 +247,9 @@ _AAD_LLAVE = b"mantenete/llave/v1"
 
 def nueva_llave(usuario: str, rol: str, dueno: bytes | None = None, comercios: dict[int, bytes] | None = None,
                 empleado: int | None = None, version: list[int] | None = None) -> Llave:
-    return Llave(usuario, rol, dueno, dict(comercios or {}), int(time.time()) + DURACION_LLAVE, empleado,
-                 [int(v) for v in version] if version is not None else None)
+    duracion = DURACION_LLAVE_JEFE if rol == "jefe" else DURACION_LLAVE
+    return Llave(usuario, rol, dueno, dict(comercios or {}), int(time.time()) + duracion, empleado,
+                 [int(v) for v in version] if version is not None else None, secrets.token_urlsafe(16))
 
 
 def cerrar_llave(llave: Llave) -> str:
@@ -250,6 +261,7 @@ def cerrar_llave(llave: Llave) -> str:
         "e": llave.vence,
         "p": llave.empleado,
         "v": llave.version,
+        "i": llave.id,
     }
     nonce = secrets.token_bytes(LARGO_NONCE)
     texto = json.dumps(datos, separators=(",", ":")).encode()
@@ -271,6 +283,7 @@ def abrir_llave(texto: str, usuario: str) -> Llave:
             vence=int(datos["e"]),
             empleado=int(datos["p"]) if datos.get("p") is not None else None,  # las llaves viejas no lo traen
             version=[int(v) for v in datos["v"]] if datos.get("v") is not None else None,
+            id=str(datos.get("i") or ""),
         )
     except (InvalidTag, ValueError, KeyError, TypeError) as error:
         raise ClaveIncorrecta("La llave no es válida.") from error

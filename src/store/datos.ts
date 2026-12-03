@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
-import type { CambiosProducto, DatosDeInicio, EstadoFactura, Factura, NuevaDevolucion } from "@/lib/api";
+import type { BajaSinCambiarCodigo, CambiosProducto, DatosDeInicio, EstadoFactura, Factura, NuevaDevolucion } from "@/lib/api";
 import { crearDatosDemo, DUENO, type BaseDemo } from "@/lib/datos-demo";
 import { sacarDeTandas } from "@/lib/calculos";
 import { ahora, hoy } from "@/lib/fechas";
@@ -70,7 +70,11 @@ export type Acciones = {
 // pinConfigurado: en la nube, si el dueño ya eligió su PIN (la huella queda en la base, no acá).
 // cifradoActivo: en la nube, si el dueño ya activó el cifrado (con su frase de recuperación).
 // codigos: en la nube, qué comercios ya tienen código de empleados y desde cuándo (comercioId → fecha).
-export type Seguridad = { pin: { sal: string; huella: string } | null; pinConfigurado: boolean; cifradoActivo: boolean; codigos: Record<number, string> };
+// bajasSinCambiarCodigo: empleados dados de baja después del último cambio de código (el Inicio le recuerda al jefe cambiarlo).
+export type Seguridad = {
+  pin: { sal: string; huella: string } | null; pinConfigurado: boolean; cifradoActivo: boolean; codigos: Record<number, string>;
+  bajasSinCambiarCodigo: BajaSinCambiarCodigo[];
+};
 
 type Conexion = {
   modo: Modo;
@@ -123,7 +127,7 @@ function baseNueva() {
 /** Por las dudas, si la API todavía no manda alguna lista del gimnasio (por ejemplo, mientras se publica
  * la versión nueva), arranca vacía en vez de romper las pantallas. */
 /** La demo no tiene cifrado (sus datos viven en el navegador): solo el PIN de la demo. */
-const SIN_CIFRADO = { pinConfigurado: false, cifradoActivo: false, codigos: {} } as const;
+const SIN_CIFRADO = { pinConfigurado: false, cifradoActivo: false, codigos: {}, bajasSinCambiarCodigo: [] as BajaSinCambiarCodigo[] };
 
 const GIMNASIO_VACIO = {
   disciplinas: [],
@@ -518,7 +522,7 @@ export const useDatos = create<EstadoDatos>()(
 
         usarNube: (datos) => {
           guardarEnElNavegador = false; // antes de cambiar nada, así no se pisa la demo guardada
-          const { dueno, codigos, ...base } = datos;
+          const { dueno, codigos, bajasSinCambiarCodigo, ...base } = datos;
           // Las ventas cobradas sin internet que todavía no se mandaron no están en lo que trajo la API:
           // se dejan en pantalla (con su stock descontado) hasta que la cola las mande
           // (sin llave, /inicio trae solo los comercios y los empleados: no hay ventas ni productos)
@@ -539,6 +543,7 @@ export const useDatos = create<EstadoDatos>()(
             pinConfigurado: dueno.pinConfigurado,
             cifradoActivo: Boolean(dueno.cifradoActivo),
             codigos: Object.fromEntries((codigos ?? []).map((c) => [c.comercioId, c.codigoCambiado])),
+            bajasSinCambiarCodigo: bajasSinCambiarCodigo ?? [],
           });
         },
 
@@ -570,6 +575,7 @@ export const useDatos = create<EstadoDatos>()(
         delete guardado.pinConfigurado;
         delete guardado.cifradoActivo;
         delete guardado.codigos;
+        delete guardado.bajasSinCambiarCodigo;
         return guardado;
       },
     },

@@ -354,8 +354,14 @@ export function accionesNube(set: Set, get: Get): AccionesNube {
     },
 
     quitarEmpleado: async (id) => {
-      await api.quitarEmpleado(id);
-      set((s) => ({ empleados: s.empleados.filter((e) => e.id !== id) }));
+      const quitado = await api.quitarEmpleado(id);
+      set((s) => ({
+        empleados: s.empleados.filter((e) => e.id !== id),
+        // Sabe el código del comercio: el Inicio le recuerda al jefe cambiarlo (hasta que lo cambie)
+        bajasSinCambiarCodigo: s.codigos[quitado.comercioId]
+          ? [...s.bajasSinCambiarCodigo, { comercioId: quitado.comercioId, nombre: quitado.nombre, dadoDeBaja: quitado.dadoDeBaja ?? new Date().toISOString() }]
+          : s.bajasSinCambiarCodigo,
+      }));
     },
 
     cambiarPermisosEmpleado: async (id, permisos) => {

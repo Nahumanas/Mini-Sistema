@@ -17,7 +17,8 @@ const api = vi.hoisted(() => ({
   cambiarCodigo: vi.fn(),
   llaveEmpleado: vi.fn(),
 }));
-vi.mock("@/lib/api", async (original) => ({ ...(await original<typeof import("@/lib/api")>()), api }));
+const anularLlave = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/api", async (original) => ({ ...(await original<typeof import("@/lib/api")>()), api, anularLlave }));
 
 const datos = () => useDatos.getState();
 const MAÑANA = new Date(Date.now() + 86_400_000).toISOString();
@@ -63,6 +64,26 @@ describe("llave de sesión", () => {
     alPerderLaLlave.avisar(); // lo que hace pedir() al recibir un 423
     expect(useSesion.getState().sesion).toBeNull();
     expect(llaveGuardada()).toBeNull();
+    expect(anularLlave).not.toHaveBeenCalled(); // ya no servía: no hay nada que anular
+  });
+
+  it("al salir se anula en la API y se avisa a las otras pestañas", async () => {
+    const otraPestana = new BroadcastChannel("mantenete-turno");
+    const aviso = new Promise((listo) => (otraPestana.onmessage = (e) => listo(e.data)));
+    guardarLlave("sobre-del-jefe", MAÑANA);
+    useSesion.getState().ingresar({ rol: "jefe", nombre: "Ana", comercioId: 50, enNube: true });
+    useSesion.getState().salir();
+    expect(anularLlave).toHaveBeenCalledWith("sobre-del-jefe");
+    expect(await aviso).toBe("salio");
+    otraPestana.close();
+  });
+
+  it("si otra pestaña sale, esta también cierra el turno (la vista del jefe no queda abierta)", async () => {
+    useSesion.getState().ingresar({ rol: "jefe", nombre: "Ana", comercioId: 50, enNube: true });
+    const otraPestana = new BroadcastChannel("mantenete-turno");
+    otraPestana.postMessage("salio");
+    await vi.waitFor(() => expect(useSesion.getState().sesion).toBeNull());
+    otraPestana.close();
   });
 });
 
@@ -130,6 +151,14 @@ describe("la nube con cifrado", () => {
     api.cambiarCodigo.mockResolvedValueOnce({ ok: true, codigoCambiado: "2026-11-01T19:30" });
     await elegirCodigo(50, "582941", "739152", "739152");
     expect(datos().codigos[50]).toBe("2026-11-01T19:30");
+  });
+
+  it("si un empleado se fue y el código no se cambió, queda el recordatorio hasta cambiarlo", async () => {
+    datos().usarNube({ ...NUBE, bajasSinCambiarCodigo: [{ comercioId: 50, nombre: "Martina", dadoDeBaja: "2026-11-02T10:00" }] });
+    expect(datos().bajasSinCambiarCodigo).toHaveLength(1);
+    api.cambiarCodigo.mockResolvedValueOnce({ ok: true, codigoCambiado: "2026-11-02T11:00" });
+    await elegirCodigo(50, "582941", "739152", "739152");
+    expect(datos().bajasSinCambiarCodigo).toEqual([]); // el código que sabía ya no sirve
   });
 
   it("me olvidé el PIN: con la frase y un PIN nuevo que cumpla las reglas", async () => {

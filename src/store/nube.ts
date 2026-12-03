@@ -169,7 +169,7 @@ export function useConexion(listos: boolean) {
 
   useEffect(() => {
     if (!listos || esperando) return;
-    const { sesion, salir } = useSesion.getState();
+    const { sesion, cerrarAca } = useSesion.getState();
     const enNube = estado === "lista" || estado === "sin_conexion";
     const { comercios, cifradoActivo } = useDatos.getState();
     // Una cuenta nueva todavía no tiene comercios: primero hay que crear uno (en la pantalla de ingreso).
@@ -177,7 +177,7 @@ export function useConexion(listos: boolean) {
     // Sin internet (con la foto de la caja) el turno abierto sigue aunque venza la llave: nadie podría volver a entrar,
     // porque el PIN y el código los revisa el servidor. Las ventas se guardan y la llave se pide al volver internet.
     const sinLlave = enNube && cifradoActivo && !llaveGuardada() && estado !== "sin_conexion";
-    if (sesion && (Boolean(sesion.enNube) !== enNube || !comercios.length || sinLlave)) salir();
+    if (sesion && (Boolean(sesion.enNube) !== enNube || !comercios.length || sinLlave)) cerrarAca();
   }, [listos, esperando, estado]);
 
   return { esperando, estado, error, reintentar: cargar };
