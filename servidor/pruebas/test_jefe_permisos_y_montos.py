@@ -304,8 +304,11 @@ def test_cada_retiro_anota_quien_lo_hizo(cliente):
     _sql(f"update public.retiros set hecho_por = 'jefe', hecho_por_nombre = 'Jefe' where comercio_id = {cid}")
     assert _sql(f"select string_agg(hecho_por_nombre, ',' order by id) from public.retiros where comercio_id = {cid}") == "Martina,Jefe"
     # Uno cargado directo en la base (sin pasar por la API) dice quién fue en la base
+    from .sobres_a_mano import sobre_a_mano
+
+    sobre = sobre_a_mano(cid, jefe, "retiros", {"nombre": "Alfajor", "costo": 0})
     _sql(f"""insert into public.retiros (comercio_id, producto_id, cantidad, motivo, sobre, hecho_por, hecho_por_nombre)
-             select comercio_id, producto_id, 1, 'tirado', sobre, 'jefe', 'Jefe' from public.retiros
+             select comercio_id, producto_id, 1, 'tirado', '{sobre}', 'jefe', 'Jefe' from public.retiros
              where comercio_id = {cid} order by id limit 1""")
     assert _sql(f"select hecho_por from public.retiros where comercio_id = {cid} order by id desc limit 1").startswith("base:")
     # Y el jefe lo ve en /inicio

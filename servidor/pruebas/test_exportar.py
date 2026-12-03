@@ -50,7 +50,7 @@ def test_la_copia_del_mes_trae_todo_abierto_y_nada_de_otro(cliente):
     assert datos["facturas"] == [] and datos["datosFiscales"] == []
     # Nada cifrado ni secreto en la copia
     texto = r.text
-    assert "v1:" not in texto and "sobre" not in texto and "clave" not in texto.lower() and "huella" not in texto
+    assert "v1:" not in texto and "v2:" not in texto and "sobre" not in texto and "clave" not in texto.lower() and "huella" not in texto
 
     # Sin actuales: solo lo del mes (la página pide la foto de hoy una sola vez)
     solo_mes = cliente.get(f"/exportar/{mes}", headers=ana).json()

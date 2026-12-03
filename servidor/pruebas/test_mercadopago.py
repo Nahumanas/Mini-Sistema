@@ -62,8 +62,10 @@ class MercadoPagoFalso:
             return orden
         raise AssertionError(f"pedido inesperado {metodo} {ruta}")
 
-    def pagar(self, orden_id: str) -> None:
-        self.ordenes[orden_id]["status"] = "processed"
+    def pagar(self, orden_id: str, monto: str | None = None) -> None:
+        orden = self.ordenes[orden_id]
+        orden["status"] = "processed"
+        orden["total_paid_amount"] = monto or orden["total_amount"]  # como el real: cuánto se cobró
 
 
 @pytest.fixture

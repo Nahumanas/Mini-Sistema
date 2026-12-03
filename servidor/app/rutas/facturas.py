@@ -381,8 +381,7 @@ def lo_que_queda(con: Connection, cofre: Cofre, factura: dict) -> tuple[list[dic
     """De una factura autorizada: sus renglones (abiertos) con cuánto queda por devolver de cada uno ("queda"), y la
     plata que queda (el total menos las notas de crédito que no fueron rechazadas)."""
     filas = con.execute("select * from public.facturas_items where factura_id = %s order by id", (factura["id"],)).fetchall()
-    # Abiertos, pero con el sobre a mano: una nota de crédito lo copia tal cual
-    renglones = [{**cofre.abrir("facturas_items", f), "sobre": f["sobre"]} for f in filas]
+    renglones = cofre.abrir_todas("facturas_items", filas)
     devuelto = {f["item_origen_id"]: f["cantidad"] for f in con.execute(
         """select i.item_origen_id, sum(i.cantidad) as cantidad from public.facturas_items i
            join public.facturas n on n.id = i.factura_id
@@ -447,9 +446,10 @@ def nueva_nota_credito(con: Connection, cofre: Cofre, factura: dict, hecha_por: 
         "punto_venta": factura["punto_venta"], "concepto": factura["concepto"],
         "imp_total": str(monto), "imp_neto": str(monto), "descuento": str(max(bruto - monto, Decimal(0))), "hecha_por": hecha_por,
     }
-    # Los sobres de los renglones se copian tal cual (mismo comercio, misma tabla, mismo nombre y precio): cambia solo
-    # la cantidad, que va a la vista
-    items = [{"producto_id": r["producto_id"], "cantidad": str(c), "sobre": r["sobre"], "item_origen_id": r["id"]}
+    # Cada renglón lleva un sobre NUEVO con el mismo nombre y precio (un sobre está atado a su fila: copiarlo tal
+    # cual sería otra fila con el mismo número, y la base no lo deja). Cambia solo la cantidad, que va a la vista.
+    items = [{"producto_id": r["producto_id"], "cantidad": str(c), "item_origen_id": r["id"], "sobre": cofre.cerrar(
+                  "facturas_items", factura["comercio_id"], {"nombre": r["nombre"], "precio_unitario": r["precio_unitario"]})}
              for r, c in elegidos]
     try:
         with con.transaction():

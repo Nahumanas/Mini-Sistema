@@ -3,8 +3,18 @@
 Cada fila guarda sus datos del negocio en una sola columna "sobre": un JSON cifrado con la clave de su
 comercio (AES-256-GCM). La base nunca ve los números, los nombres de los productos ni los datos de los socios.
 
-    sobre = "v1:" + base64(nonce + cifrado)       el contexto ("tabla|comercio") queda pegado al cifrado:
-                                                  un sobre copiado a otra tabla o a otro comercio no abre.
+    sobre = "v2:<fila>:" + base64(nonce + cifrado)
+        <fila> es un número al azar (uuid) que identifica a la fila para siempre. El contexto del cifrado
+        ("tabla|comercio|fila") queda pegado al cifrado: un sobre copiado a otra tabla, a otro comercio o con
+        otro número de fila no abre. Y la base (migración 20261205000000) no deja:
+          - dos filas de una tabla con el mismo número (copiar un sobre a otra fila = número repetido),
+          - cambiarle el número a una fila (cambiar sobres entre dos filas),
+          - escribir un sobre "v1" nuevo.
+        Así, pasar el sobre de una venta chica a una grande (o el arqueo de otro día) ya no queda en silencio
+        (hallazgo medio 12 de la auditoría).
+    sobre = "v1:" + base64(nonce + cifrado)       los de antes: atados solo a "tabla|comercio". Se siguen
+                                                  leyendo, pero no se pueden mover (la base no acepta escribir
+                                                  un v1) y cada vez que una fila se modifica pasa a v2 sola.
 
 Para lo que hay que buscar o no repetir (el código de un producto, el DNI de un socio) se guarda además una
 "huella": un HMAC con la clave del comercio. Igual valor da igual huella, pero no se puede dar vuelta.
@@ -17,6 +27,7 @@ import hashlib
 import hmac
 import json
 import secrets
+import uuid
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
@@ -32,6 +43,7 @@ from .llaves import abrir_comercio_con_dueno, crear_clave_comercio
 from .rutas.comun import comercio_mio
 
 TEXTO, NUMERO, JSON = "texto", "numero", "json"
+VERSION_FILA = "v2"  # los sobres atados a su fila (ver arriba)
 
 # Lo que va adentro del sobre de cada tabla (y de qué tipo). Lo demás de la fila queda a la vista.
 CAMPOS: dict[str, dict[str, str]] = {
@@ -39,6 +51,10 @@ CAMPOS: dict[str, dict[str, str]] = {
     # diferencias: en las ventas sin conexión, los productos que se cobraron a otro precio que el de ahora
     "ventas": {"subtotal": NUMERO, "descuento": NUMERO, "total": NUMERO, "promos": JSON, "diferencias": JSON},
     "ventas_detalle": {"nombre": TEXTO, "categoria": TEXTO, "precio_unitario": NUMERO, "costo_unitario": NUMERO},
+    # Un cobro con QR de Mercado Pago que todavía no se pagó: lo mismo que la venta y sus renglones, pero cerrado
+    # para el cobro (cuando se paga, se abre y se vuelve a cerrar para la venta: un sobre no se copia de una tabla a otra)
+    "cobros_mp": {"subtotal": NUMERO, "descuento": NUMERO, "total": NUMERO, "promos": JSON, "diferencias": JSON},
+    "cobros_mp_detalle": {"nombre": TEXTO, "categoria": TEXTO, "precio_unitario": NUMERO, "costo_unitario": NUMERO},
     "cajas": {"monto_inicial": NUMERO, "efectivo_esperado": NUMERO, "efectivo_contado": NUMERO, "nota": TEXTO},
     "relevos": {"esperado": NUMERO, "contado": NUMERO, "diferencia": NUMERO, "nota": TEXTO},
     "ajustes_caja": {"monto": NUMERO, "motivo": TEXTO},
@@ -99,6 +115,8 @@ class Cofre:
         self._envueltas: dict[int, str] | None = (
             None if claves is None else {f["comercio_id"]: f["clave_dueno"] for f in claves}
         )
+        # (tabla, id) → número de fila de los sobres v2 que se abrieron: al volver a cerrar esa fila se usa el mismo
+        self._filas: dict[tuple[str, int], str] = {}
 
     def __repr__(self) -> str:  # nunca mostrar claves en un error
         return f"Cofre({self.llave!r})"
@@ -156,19 +174,25 @@ class Cofre:
     # ------------------------------------------------------------ sobres
 
     @staticmethod
-    def _contexto(tabla: str, comercio_id: int) -> bytes:
-        return f"mantenete/sobre/v1|{tabla}|comercio={comercio_id}".encode()
+    def _contexto(tabla: str, comercio_id: int, fila: str | None = None) -> bytes:
+        if fila is None:  # los sobres v1, de antes
+            return f"mantenete/sobre/v1|{tabla}|comercio={comercio_id}".encode()
+        return f"mantenete/sobre/v2|{tabla}|comercio={comercio_id}|fila={fila}".encode()
 
-    def cerrar(self, tabla: str, comercio_id: int, valores: dict) -> str:
-        """El sobre de una fila. Hay que pasar TODOS los campos de la tabla (así ninguno se pierde sin querer)."""
+    def cerrar(self, tabla: str, comercio_id: int, valores: dict, fila_id: int | None = None) -> str:
+        """El sobre de una fila. Hay que pasar TODOS los campos de la tabla (así ninguno se pierde sin querer).
+        fila_id: al MODIFICAR una fila que ya se abrió, su id, así el sobre nuevo conserva su número de fila
+        (la base no deja cambiarlo). Para una fila nueva, nada: se elige un número nuevo al azar."""
         campos = CAMPOS[tabla]
         if set(valores) != set(campos):
             raise ValueError(f"El sobre de {tabla} lleva {sorted(campos)}, no {sorted(valores)}")
         datos = {k: _numero(v) if campos[k] == NUMERO else v for k, v in valores.items()}
         texto = json.dumps(datos, ensure_ascii=False, separators=(",", ":")).encode()
+        fila = self._filas.get((tabla, fila_id)) if fila_id is not None else None
+        fila = fila or str(uuid.uuid4())
         nonce = secrets.token_bytes(LARGO_NONCE)
-        cifrado = self._comercio(comercio_id).sobres.encrypt(nonce, texto, self._contexto(tabla, comercio_id))
-        return f"{VERSION}:{b64(nonce + cifrado)}"
+        cifrado = self._comercio(comercio_id).sobres.encrypt(nonce, texto, self._contexto(tabla, comercio_id, fila))
+        return f"{VERSION_FILA}:{fila}:{b64(nonce + cifrado)}"
 
     def abrir(self, tabla: str, fila: dict | None) -> dict | None:
         """La fila con sus datos a la vista (como era antes del cifrado). Sin el sobre ni las huellas."""
@@ -180,15 +204,22 @@ class Cofre:
             fila.pop(h, None)
         comercio_id = fila["comercio_id"]
         try:
-            version, cuerpo = sobre.split(":", 1)
-            if version != VERSION:
+            version, resto = sobre.split(":", 1)
+            if version == VERSION_FILA:
+                numero, cuerpo = resto.split(":", 1)
+                numero = str(uuid.UUID(numero))
+            elif version == VERSION:
+                numero, cuerpo = None, resto
+            else:
                 raise ValueError(version)
             crudo = de_b64(cuerpo)
             texto = self._comercio(comercio_id).sobres.decrypt(
-                crudo[:LARGO_NONCE], crudo[LARGO_NONCE:], self._contexto(tabla, comercio_id)
+                crudo[:LARGO_NONCE], crudo[LARGO_NONCE:], self._contexto(tabla, comercio_id, numero)
             )
         except (InvalidTag, ValueError) as error:
             raise HTTPException(409, "Hay un dato que no se puede abrir (¿lo tocaron en la base?). Avisale a Nahuel.") from error
+        if numero is not None and fila.get("id") is not None:
+            self._filas[(tabla, fila["id"])] = numero
         campos = CAMPOS[tabla]
         for k, v in json.loads(texto).items():
             fila[k] = Decimal(v) if campos.get(k) == NUMERO and v is not None else v
@@ -197,12 +228,18 @@ class Cofre:
             fila.setdefault(k, [] if tipo == JSON else None)
         return fila
 
+    def recordar(self, tabla: str, fila: dict) -> None:
+        """Anota el número de fila de un sobre sin abrirlo (cuando solo se va a pisar con uno nuevo)."""
+        sobre = fila.get("sobre") or ""
+        if sobre.startswith(VERSION_FILA + ":") and fila.get("id") is not None:
+            self._filas[(tabla, fila["id"])] = sobre.split(":", 2)[1]
+
     def abrir_todas(self, tabla: str, filas: list[dict]) -> list[dict]:
         return [self.abrir(tabla, f) for f in filas]
 
     def actualizar(self, tabla: str, fila: dict, **cambios) -> str:
         """El sobre nuevo de una fila ya abierta, con algunos campos cambiados."""
-        return self.cerrar(tabla, fila["comercio_id"], {k: cambios.get(k, fila[k]) for k in CAMPOS[tabla]})
+        return self.cerrar(tabla, fila["comercio_id"], {k: cambios.get(k, fila[k]) for k in CAMPOS[tabla]}, fila.get("id"))
 
     # ------------------------------------------------------------ huellas
 

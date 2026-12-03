@@ -77,13 +77,14 @@ def actualizar(promo_id: int, promo: Promo, usuario: Usuario = Depends(usuario_a
     try:
         with como_usuario(usuario) as con:
             cofre = Cofre(con, llave)
-            antes = con.execute("select comercio_id from public.promos where id = %s for update", (promo_id,)).fetchone()
+            antes = con.execute("select id, comercio_id, sobre from public.promos where id = %s for update", (promo_id,)).fetchone()
             if antes is None:
                 raise HTTPException(404, "No existe esa promo.")
+            cofre.recordar("promos", antes)
             fila = con.execute(
                 """update public.promos set tipo = %s, cada = %s, producto_id = %s, medio_pago = %s, activa = %s, sobre = %s
                    where id = %s returning *""",
-                (*vista.values(), cofre.cerrar("promos", antes["comercio_id"], del_sobre), promo_id),
+                (*vista.values(), cofre.cerrar("promos", antes["comercio_id"], del_sobre, promo_id), promo_id),
             ).fetchone()
             return a_camel(cofre.abrir("promos", fila))
     except errors.ForeignKeyViolation as error:

@@ -279,6 +279,10 @@ def test_el_registro_no_se_cambia_ni_se_borra(cliente):
     assert _sql(f"select count(*) from public.devoluciones where id = {d['id']}") == "1"
 
 
+# El mismo sobre con otro número de fila (la base no deja repetir el número de otro sobre)
+_OTRA_FILA = "'v2:' || gen_random_uuid() || ':' || split_part(sobre, ':', 3)"
+
+
 def test_la_base_no_deja_devolver_de_mas_aunque_la_api_se_equivoque(cliente):
     """La red de seguridad: llamando a la función directo (como lo haría una API con un error), con la venta trabada."""
     ana, cid, producto = _kiosco(cliente, "ana.devbase@gmail.com")
@@ -286,8 +290,8 @@ def test_la_base_no_deja_devolver_de_mas_aunque_la_api_se_equivoque(cliente):
     d = _devolver(cliente, ana, venta["id"], (0, 1, "stock")).json()["devolucion"]
     # Los mismos datos de la que ya se hizo, otra vez
     datos = _sql(f"select jsonb_build_object('comercio_id', comercio_id, 'venta_id', venta_id, 'caja_id', caja_id, "
-                 f"'medio_pago', 'efectivo', 'hecha_por', 'X', 'sobre', sobre) from public.devoluciones where id = {d['id']}")
-    items = _sql(f"select jsonb_agg(jsonb_build_object('detalle_id', detalle_id, 'cantidad', 1, 'destino', 'stock', 'sobre', sobre)) "
+                 f"'medio_pago', 'efectivo', 'hecha_por', 'X', 'sobre', {_OTRA_FILA}) from public.devoluciones where id = {d['id']}")
+    items = _sql(f"select jsonb_agg(jsonb_build_object('detalle_id', detalle_id, 'cantidad', 1, 'destino', 'stock', 'sobre', {_OTRA_FILA})) "
                  f"from public.devoluciones_items where devolucion_id = {d['id']}")
     otra = f"select privado.devolucion_nueva('{datos}'::jsonb, '{items}'::jsonb)"
     r = _como_jefe("ana.devbase@gmail.com", otra)

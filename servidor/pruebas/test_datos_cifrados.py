@@ -55,7 +55,7 @@ def test_en_la_base_no_queda_nada_a_la_vista(cliente):
                  "45678.9", "Oculta", "1155667788", "misterioso", "Misterio", "33333.33", "Reservada", "30111222",
                  "1144443333", "lucia@privado"):
         assert dato not in base, f"{dato} quedó a la vista en la base"
-    assert base.count("v1:") >= 12  # un sobre por fila
+    assert base.count("v2:") >= 12  # un sobre por fila (atado a su fila)
 
     # Con la llave del jefe, la página recibe todo como antes
     datos = cliente.get("/inicio", headers=ana).json()
@@ -157,10 +157,18 @@ def test_un_sobre_copiado_a_otro_comercio_no_abre(cliente):
     kiosco, gym = _kiosco_y_gimnasio(cliente, ana)
     caro = cliente.post(f"/comercios/{kiosco}/productos", json={"nombre": "Caro", "precioVenta": 99999}, headers=ana).json()
     barato = cliente.post(f"/comercios/{gym}/productos", json={"nombre": "Barato", "precioVenta": 1}, headers=ana).json()
-    _sql(f"update public.productos set sobre = (select sobre from public.productos where id = {caro['id']}) where id = {barato['id']}")
+    # Copiarlo tal cual, la base ya no lo deja (el sobre es de otra fila)
+    assert "SOBRE_DE_OTRA_FILA" in _sql_error(
+        f"update public.productos set sobre = (select sobre from public.productos where id = {caro['id']}) where id = {barato['id']}")
+    # Y si alguien con acceso total a la base lo MUEVE (saca el original y saltea los disparadores), igual no abre
+    caro_sobre = _sql(f"select sobre from public.productos where id = {caro['id']}")
+    _sql(f"begin; set local session_replication_role = replica; "
+         f"update public.productos set sobre = 'v1:' || repeat('A', 60) where id = {caro['id']}; "
+         f"update public.productos set sobre = '{caro_sobre}' where id = {barato['id']}; commit;")
     assert cliente.get(f"/comercios/{gym}/productos", headers=ana).status_code == 409
     # Y la base no deja guardar un dato a la vista en lugar del sobre
-    assert "sobre_cifrado" in _sql_error(f"update public.productos set sobre = 'precio 1' where id = {caro['id']}")
+    error = _sql_error(f"update public.productos set sobre = 'precio 1' where id = {caro['id']}")
+    assert "SOBRE_SIN_FILA" in error or "sobre_cifrado" in error
 
 
 def _sql_error(consulta: str) -> str:

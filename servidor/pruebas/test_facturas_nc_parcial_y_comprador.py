@@ -162,7 +162,9 @@ def test_la_base_tampoco_deja_devolver_de_mas(cliente, afip):
     def nota(total, cantidad):
         p = {"comercio_id": cid, "venta_id": factura["ventaId"], "tipo": "nota_credito_c", "cbte_tipo": 13,
              "asociada_id": factura["id"], "imp_total": total, "imp_neto": total}
-        items = [{"producto_id": producto["id"], "cantidad": cantidad, "sobre": sobre, "item_origen_id": item}]
+        # (cada renglón con su propio número de fila: la base no deja repetir el de otro sobre)
+        propio = f"v2:{uuid.uuid4()}:{sobre.split(':', 2)[2]}"
+        items = [{"producto_id": producto["id"], "cantidad": cantidad, "sobre": propio, "item_origen_id": item}]
         return (f"set role mantenete_api_backend; set request.jwt.claim.sub = '{uid}'; "
                 f"select id from privado.factura_nueva('{json.dumps(p)}'::jsonb, '{json.dumps(items)}'::jsonb)")
 
@@ -187,7 +189,7 @@ def test_factura_a_un_comprador_con_dni(cliente, afip):
     assert enviado["DocTipo"] == "96" and enviado["DocNro"] == "30123456" and enviado["CondicionIVAReceptorId"] == "5"
     # El nombre va cifrado en la base (no se lee a la vista), y no sale en ninguna parte de "receptor"
     guardado = _sql(f"select receptor from public.facturas where id = {f['id']}")
-    assert guardado.startswith("v1:") and "Juan" not in guardado and "receptor" not in f
+    assert guardado.startswith("v2:") and "Juan" not in guardado and "receptor" not in f
     # La nota de crédito va al mismo comprador (lo copia la base de la factura original)
     nota = _nota(cliente, ana, f, r0=1).json()
     assert nota["docTipo"] == 96 and nota["docNro"] == 30123456 and nota["comprador"]["nombre"] == "Juan Gómez"

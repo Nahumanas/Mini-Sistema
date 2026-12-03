@@ -43,7 +43,9 @@ def test_productos_quien_cambio_que_y_por_que(cliente):
     precio = _historial("productos", alfajor["id"])[-1]
     assert (precio["accion"], precio["motivo"]) == ("UPDATE", "a mano")
     assert precio["datos_anteriores"]["sobre"] != precio["datos_nuevos"]["sobre"]
-    assert precio["datos_nuevos"]["sobre"].startswith("v1:")
+    assert precio["datos_nuevos"]["sobre"].startswith("v2:")
+    # El sobre nuevo es de la MISMA fila (mismo número): la base no deja cambiarlo
+    assert precio["datos_nuevos"]["sobre"].split(":")[1] == precio["datos_anteriores"]["sobre"].split(":")[1]
 
     # Una venta baja el stock pero NO se anota acá (ya está en ventas_detalle)
     cliente.post(f"/comercios/{cid}/caja/abrir", json={"responsable": "Ana"}, headers=ana)
@@ -109,7 +111,7 @@ def test_gastos_borrados_y_socios(cliente):
     assert cliente.delete(f"/gastos/{gasto['id']}", headers=ana).status_code == 200
     [borrado] = _historial("gastos", gasto["id"])
     assert borrado["accion"] == "DELETE" and borrado["datos_nuevos"] is None
-    assert borrado["datos_anteriores"]["sobre"].startswith("v1:")  # el gasto borrado se puede recuperar (con la clave)
+    assert borrado["datos_anteriores"]["sobre"].startswith("v2:")  # el gasto borrado se puede recuperar (con la clave)
 
     # Socio: la cuota le corre el vencimiento (motivo "cuota"); las clases que mueve una reserva no se anotan
     cliente.post(f"/comercios/{cid}/caja/abrir", json={"responsable": "Ana"}, headers=ana)
