@@ -1,7 +1,7 @@
 """La API de Mantenete: la página (Vercel) le pide los datos y ella los guarda en Supabase.
 
 Para correrla en tu compu:  uvicorn app.main:app --reload   (desde la carpeta servidor/)
-Documentación automática:   http://localhost:8000/docs
+Documentación automática:   http://localhost:8000/docs   (solo en tu compu: en Render está apagada)
 """
 
 from contextlib import asynccontextmanager
@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 from psycopg import errors
 
 from . import config, cuenta_suspendida, trabajador
-from .base import cerrar_pool, pool
+from .base import cerrar_pool
 from .cifrado import FaltaConfigurar
 from .rutas import (admin, avisos_mail, caja, clases, comercios, compras, control, cuenta, devoluciones, exportar, facturas, inicio, mercadopago, productos, promos, reservas_web,
                     seguridad, socios,
@@ -28,7 +28,10 @@ async def ciclo(_app: FastAPI):
     cerrar_pool()
 
 
-app = FastAPI(title="Mantenete API", version="0.1.0", lifespan=ciclo)
+# En Render no se publica la lista de rutas (/docs, /redoc, /openapi.json): a quien busca por dónde entrar le
+# ahorra el trabajo. En tu compu siguen andando para probar.
+_sin_documentacion = {"docs_url": None, "redoc_url": None, "openapi_url": None} if config.EN_RENDER else {}
+app = FastAPI(title="Mantenete API", version="0.1.0", lifespan=ciclo, **_sin_documentacion)
 
 app.add_middleware(
     CORSMiddleware,
@@ -52,9 +55,9 @@ app.add_exception_handler(errors.RaiseException, cuenta_suspendida.manejar)
 
 @app.get("/salud", tags=["Salud"])
 def salud():
-    """Render la consulta para saber si la API está viva (y si llega a la base)."""
-    with pool().connection() as con:
-        con.execute("select 1")
+    """Render la consulta para saber si la API está viva. No toca la base: la puede llamar cualquiera, y si
+    cada llamada tomara una de las 20 conexiones, muchas llamadas seguidas dejarían sin conexión a las ventas.
+    Si la base no anda, lo dicen los pedidos de verdad (y el aviso de Supabase)."""
     return {"ok": True}
 
 

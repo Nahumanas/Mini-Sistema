@@ -37,7 +37,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.serialization import pkcs7
 
-from . import config
+from . import config, salida
 from .formato import ARGENTINA
 
 HOMOLOGACION, PRODUCCION = "homologacion", "produccion"
@@ -206,7 +206,7 @@ def llamar(url: str, accion: str, sobre: bytes) -> str:
         "Content-Type": "text/xml; charset=utf-8", "SOAPAction": f'"{accion}"',
     })
     try:
-        with urllib.request.urlopen(pedido, timeout=ESPERA_SEGUNDOS) as respuesta:
+        with salida.abrir(pedido, timeout=ESPERA_SEGUNDOS) as respuesta:
             return respuesta.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as error:
         cuerpo = error.read().decode("utf-8", errors="replace")

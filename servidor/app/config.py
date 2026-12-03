@@ -24,14 +24,20 @@ SUPABASE_JWT_SECRET = os.environ.get("SUPABASE_JWT_SECRET", "")
 PIMIENTA_CIFRADO = os.environ.get("PIMIENTA_CIFRADO", "")
 SECRETO_SESION = os.environ.get("SECRETO_SESION", "")
 
+# ¿Corre en Render (producción)? Render pone RENDER=true en todos sus servicios: no hace falta una variable nueva.
+EN_RENDER = os.environ.get("RENDER", "").strip().lower() == "true"
+
 # Desde qué páginas se puede llamar a la API (las de Mantenete y las vistas previas de Vercel).
+# La página en tu compu (localhost) solo se acepta cuando la API también corre en tu compu, no en Render.
 ORIGENES_PERMITIDOS = [
     "https://mantenete-app.vercel.app",
     "https://mantenete.vercel.app",
     "https://app.mantenete.com.ar",
-    "http://localhost:3000",
-]
-ORIGENES_VISTA_PREVIA = r"https://mantenete-[a-z0-9-]+-nahuel-900e\.vercel\.app"
+] + ([] if EN_RENDER else ["http://localhost:3000"])
+# Las vistas previas de Vercel de ESTE equipo: "mantenete[-app]-git-<rama>-nahuel-900e" o "mantenete[-app]-<código de 9>-nahuel-900e".
+# Antes aceptaba cualquier "mantenete-<algo>-nahuel-900e"; ahora solo esas dos formas (menos nombres posibles para un
+# proyecto ajeno). Igual no es una puerta: la API no usa cookies, cada pedido trae su propia sesión.
+ORIGENES_VISTA_PREVIA = r"https://mantenete(-app)?-(git-[a-z0-9-]+|[a-z0-9]{9})-nahuel-900e\.vercel\.app"
 
 # Avisos al celular del jefe (etapa 6). La clave del bot de Telegram (la da @BotFather) es SECRETA:
 # solo va en Render. Sin ella la API anda igual, solo que no manda avisos.

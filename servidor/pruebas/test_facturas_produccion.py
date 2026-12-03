@@ -47,10 +47,17 @@ def arcas(monkeypatch):
     monkeypatch.setattr(trabajador, "despertar", lambda: None)  # cada prueba decide cuándo corre el trabajador
     facturacion.olvidar_tickets()
     _psql("-d", BASE, "-c", "delete from privado.arca_tickets")
+    # Todas las pruebas usan el mismo CUIT, y un CUIT cargado por dos clientes queda "en disputa": cada prueba
+    # arranca con ese CUIT sin dueño y sin otros comercios que lo tengan cargado (los de pruebas anteriores)
+    _psql("-d", BASE, "-c", f"delete from privado.cuits_de_clientes; update public.datos_fiscales set cuit = '{OTRO_CUIT}' "
+                            f"where cuit = '{CUIT}'")
     yield prueba, produccion
     facturacion.olvidar_tickets()
     # Todas usan el mismo CUIT y un CUIT en producción es de un solo cliente: cada prueba deja todo en prueba
     _psql("-d", BASE, "-c", "update public.datos_fiscales set ambiente = 'homologacion' where ambiente = 'produccion'")
+
+
+OTRO_CUIT = "20000000001"  # el de los comercios de pruebas anteriores
 
 
 def _comercio(cliente, email: str, **extra):
@@ -280,19 +287,34 @@ def test_el_control_de_las_22_compara_cada_ambiente_con_su_arca(cliente, arcas, 
     assert f"Control de facturas (homologacion): {CUIT} PV {pv} tipo" not in salida
 
 
-def test_un_cuit_factura_en_produccion_para_un_solo_cliente(cliente, arcas):
+def _asignar(cliente, admin, dueno_id):
+    return cliente.put(f"/admin/cuits/{CUIT}", json={"duenoId": dueno_id}, headers=admin)
+
+
+def test_un_cuit_es_de_un_solo_cliente_y_no_gana_el_primero(cliente, arcas):
     """Hay un solo certificado para todos: si otro cliente escribe en Configuración el CUIT de un comercio que ya
-    autorizó a Mantenete, ARCA lo verificaría igual. La base no deja que ese CUIT pase a producción para otro cliente
-    (el mismo cliente sí puede usarlo en varios comercios)."""
+    autorizó a Mantenete, ARCA lo verificaría igual. Antes ganaba el que pasaba primero a producción (un tramposo
+    podía dejar afuera al dueño real). Ahora, si dos clientes cargaron el mismo CUIT, no pasa ninguno hasta que el
+    administrador mira en ARCA de quién es y se lo asigna (hallazgo medio 8)."""
     prueba, produccion = arcas
     ana, cid, producto, pv, admin, dueno = _comercio(cliente, "ana.cuitpropio@gmail.com")
     beto, cid_beto, _, pv_beto, _, dueno_beto = _comercio(cliente, "beto.cuitajeno@gmail.com")
     produccion.puntos = [(pv, "CAE", "N", "NULL"), (pv_beto, "CAE", "N", "NULL")]
+    for d, c in ((dueno_beto, cid_beto), (dueno, cid)):  # ninguno de los dos, aunque Beto haya llegado primero
+        r = _ambiente(cliente, admin, d, c, "produccion")
+        assert r.status_code == 409 and "también lo cargó otro cliente" in r.json()["detail"], r.text
+    assert _sql("select count(*) from privado.cuits_de_clientes") == "0"
+
+    # El administrador mira en ARCA: es de Ana
+    assert cliente.put(f"/admin/cuits/123", json={"duenoId": dueno}, headers=admin).status_code == 422
+    assert _asignar(cliente, beto, dueno).status_code == 404  # solo el administrador
+    assert _asignar(cliente, admin, dueno).status_code == 200
     assert _ambiente(cliente, admin, dueno, cid, "produccion").status_code == 200
     r = _ambiente(cliente, admin, dueno_beto, cid_beto, "produccion")
-    assert r.status_code == 409 and "ya factura en producción para otro cliente (Kiosco de Ana)" in r.json()["detail"], r.text
+    assert r.status_code == 409 and "ya es de otro cliente (Kiosco de Ana)" in r.json()["detail"], r.text
     assert cliente.get(f"/comercios/{cid_beto}/facturacion", headers=beto).json()["ambiente"] == "homologacion"
     assert _sql(f"select count(*) from privado.facturacion_ambientes where comercio_id = {cid_beto}") == "0"
+
     # Un segundo comercio de Ana, con su CUIT y otro punto de venta: sí
     assert cliente.put(f"/admin/clientes/{dueno}/comercios-pagos", json={"cantidad": 2}, headers=admin).status_code == 200
     cid2 = cliente.post("/comercios", json={"nombre": "Kiosco 2 de Ana", "rubro": "kiosco"}, headers=ana).json()["id"]
@@ -301,13 +323,49 @@ def test_un_cuit_factura_en_produccion_para_un_solo_cliente(cliente, arcas):
     produccion.puntos.append((pv2, "CAE", "N", "NULL"))
     assert _ambiente(cliente, admin, dueno, cid2, "produccion").status_code == 200
 
+    # Ana vuelve a prueba: su CUIT NO queda libre para Beto (antes sí)
+    assert _ambiente(cliente, admin, dueno, cid, "homologacion").status_code == 200
+    assert _ambiente(cliente, admin, dueno, cid2, "homologacion").status_code == 200
+    assert _ambiente(cliente, admin, dueno_beto, cid_beto, "produccion").status_code == 409
 
-def test_dos_clientes_con_el_mismo_cuit_a_la_vez_pasa_uno_solo(cliente, arcas):
-    """Directo en la base, dos pasos a producción del mismo CUIT (de clientes distintos) en el mismo momento. Sin la
-    traba por CUIT, ninguno vería al otro (todavía no se guardó) y pasarían los dos. Con la traba, el segundo espera,
-    ve al primero y no pasa."""
+
+def test_borrar_un_cliente_con_facturas_pide_confirmar_y_su_cuit_no_queda_libre(cliente, arcas):
+    prueba, produccion = arcas
+    ana, cid, producto, pv, admin, dueno = _comercio(cliente, "ana.sebaja@gmail.com")
+    produccion.puntos = [(pv, "CAE", "N", "NULL")]
+    assert _ambiente(cliente, admin, dueno, cid, "produccion").status_code == 200
+    real = _facturar(cliente, ana, _vender(cliente, ana, cid, producto, cantidad=3)["id"])
+    assert real["estado"] == "autorizada"
+    assert cliente.put(f"/admin/clientes/{dueno}/suspension", json={"suspendido": True}, headers=admin).status_code == 200
+
+    borrar = "/admin/clientes/{}/borrar".format(dueno)
+    r = cliente.post(borrar, json={"confirmarEmail": "ana.sebaja@gmail.com"}, headers=admin)
+    assert r.status_code == 409 and "1 factura de producción con CAE" in r.json()["detail"], r.text
+    assert _sql(f"select count(*) from public.comercios where id = {cid}") == "1"  # no se borró nada
+    r = cliente.post(borrar, json={"confirmarEmail": "ana.sebaja@gmail.com", "facturasEntregadas": True}, headers=admin)
+    assert r.status_code == 200, r.text
+    assert _sql(f"select count(*) from public.facturas where comercio_id = {cid}") == "0"
+    assert _sql("select cuit_emisor || '|' || punto_venta || '|' || numero || '|' || cae || '|' || imp_total "
+                "from privado.facturas_archivadas where cliente = 'ana.sebaja@gmail.com'") == (
+        f"{CUIT}|{pv}|1|{real['cae']}|{real['impTotal']:.2f}")
+
+    # Otro cliente que escribe el CUIT de Ana después de la baja: no lo toma solo
+    beto, cid_beto, _, pv_beto, _, dueno_beto = _comercio(cliente, "beto.despuesdelabaja@gmail.com")
+    produccion.puntos.append((pv_beto, "CAE", "N", "NULL"))
+    r = _ambiente(cliente, admin, dueno_beto, cid_beto, "produccion")
+    assert r.status_code == 409 and "se dio de baja (ana.sebaja@gmail.com)" in r.json()["detail"], r.text
+    # Si de verdad es suyo (por ejemplo, Ana volvió con otra cuenta), el administrador se lo asigna
+    assert _asignar(cliente, admin, dueno_beto).status_code == 200
+    assert _ambiente(cliente, admin, dueno_beto, cid_beto, "produccion").status_code == 200
+
+
+def test_dos_pasos_a_produccion_del_mismo_cuit_a_la_vez_no_se_cruzan(cliente, arcas):
+    """Directo en la base. Ana pasa a producción con un CUIT que nadie más tiene cargado y se le asigna; mientras su
+    transacción sigue abierta, Beto carga ese mismo CUIT y pide pasar. Sin la traba por CUIT, Beto no vería la
+    asignación de Ana (todavía no se guardó). Con la traba, espera, la ve y no pasa."""
     _, cid_a, _, pv_a, admin, _ = _comercio(cliente, "ana.mismocuit@gmail.com")
     _, cid_b, _, pv_b, _, _ = _comercio(cliente, "beto.mismocuit@gmail.com")
+    _sql(f"update public.datos_fiscales set cuit = '{OTRO_CUIT}' where comercio_id = {cid_b}")
     yo = _usuario(admin)
     cambio = "select * from privado.admin_ambiente(%s, 'produccion', %s, %s, 'prueba')"
     adentro = threading.Event()
@@ -321,6 +379,7 @@ def test_dos_clientes_con_el_mismo_cuit_a_la_vez_pasa_uno_solo(cliente, arcas):
     hilo = threading.Thread(target=primero)
     hilo.start()
     adentro.wait(5)
+    _sql(f"update public.datos_fiscales set cuit = '{CUIT}' where comercio_id = {cid_b}")
     largada = time.monotonic()
     with pytest.raises(errors.RaiseException, match="CUIT_DE_OTRO_CLIENTE"), como_usuario(yo) as con:
         con.execute(cambio, (cid_b, CUIT, pv_b))

@@ -28,10 +28,12 @@ class TelegramFalso:
         self.mensajes: list[tuple[int, str]] = []
         self.entrantes: list[dict] = []
         self.falla_envio: int | None = None
+        self.ultimo_id = 0
 
     def iniciar(self, chat_id: int, texto: str, nombre: str = "Ana", hace: int = 0) -> None:
+        self.ultimo_id += 1  # como en Telegram: cada mensaje nuevo tiene un número más alto
         self.entrantes.append({
-            "update_id": len(self.entrantes) + 1,
+            "update_id": self.ultimo_id,
             "message": {"date": int(time.time()) - hace, "text": texto,
                         "chat": {"id": chat_id, "type": "private", "first_name": nombre}},
         })
@@ -60,6 +62,7 @@ def tg(monkeypatch):
     monkeypatch.setattr(config, "TELEGRAM_BOT_TOKEN", "123:clave-de-prueba")
     monkeypatch.setattr(telegram, "llamar", falso)
     telegram._nombre_del_bot.cache_clear()
+    _sql("delete from privado.telegram_cola")  # cada prueba tiene su Telegram de mentira, que arranca de cero
     return falso
 
 
@@ -92,16 +95,17 @@ def test_conectar_telegram_solo_con_el_codigo_propio(cliente, tg):
     sin_llave = {"Authorization": ana["Authorization"]}
     assert cliente.get("/yo/telegram", headers=sin_llave).status_code == 423
 
-    # Todavía no apretó Iniciar: no hay nada que confirmar
-    assert cliente.post("/yo/telegram/confirmar", headers=ana).status_code == 404
+    # Sin pedir el enlace no hay nada que confirmar; con el enlace, pero sin apretar Iniciar, se sigue esperando
+    assert cliente.post("/yo/telegram/confirmar", headers=ana).status_code == 410
 
     # Beto manda al bot el código de Ana (o uno inventado, o uno viejo): no le sirve a Beto
     enlace_ana = cliente.post("/yo/telegram/enlace", headers=ana).json()["enlace"]
+    assert cliente.post("/yo/telegram/confirmar", headers=ana).status_code == 404
     tg.iniciar(666, "/start " + enlace_ana.split("start=")[1], "Beto")
     tg.iniciar(667, "/start inventado", "Beto")
-    assert cliente.post("/yo/telegram/confirmar", headers=beto).status_code == 404
+    assert cliente.post("/yo/telegram/confirmar", headers=beto).status_code == 410  # Beto no pidió ningún enlace
 
-    # Ana: el último que apretó Iniciar con su código es el que queda (acá, el chat 111)
+    # Ana pide un enlace nuevo (el que vio Beto deja de servir) y lo abre ella: queda el chat 111
     estado = _conectar(cliente, tg, ana, 111)
     assert estado["conectado"] is True and estado["nombre"] == "Ana"
     assert tg.para(111) and "Listo" in tg.para(111)[0]
@@ -120,12 +124,71 @@ def test_conectar_telegram_solo_con_el_codigo_propio(cliente, tg):
     assert cliente.delete("/yo/telegram", headers=ana).json()["conectado"] is False
 
 
-def test_los_mensajes_viejos_se_marcan_como_leidos(cliente, tg):
+def test_los_mensajes_leidos_se_confirman_y_no_se_vuelven_a_leer(cliente, tg):
     ana = crear_usuario("ana.viejos@gmail.com")
     tg.iniciar(5, "/start algo", hace=3600)
     tg.iniciar(6, "hola", hace=3000)
     _conectar(cliente, tg, ana, 7)
-    assert [u["message"]["chat"]["id"] for u in tg.entrantes] == [7]
+    assert tg.entrantes == []  # la cola quedó vacía: todo lo leído se le confirmó a Telegram
+
+
+def test_cien_mensajes_basura_no_tapan_el_del_jefe(cliente, tg):
+    """Hallazgo leve 17: antes se miraban solo los últimos 100 mensajes del bot."""
+    ana = crear_usuario("ana.basura@gmail.com")
+    enlace = cliente.post("/yo/telegram/enlace", headers=ana).json()["enlace"]
+    for i in range(150):
+        tg.iniciar(9000 + i, f"/start basura{i}", "Troll")
+    tg.iniciar(808, "/start " + enlace.split("start=")[1], "Ana")
+    r = cliente.post("/yo/telegram/confirmar", headers=ana)
+    assert r.status_code == 200, r.text
+    assert _sql("select telegram_chat_id from public.duenos where email = 'ana.basura@gmail.com'") == "808"
+
+
+def test_el_codigo_es_de_un_solo_uso_y_dos_chats_no_conectan_ninguno(cliente, tg):
+    """Hallazgo leve 18: el código del QR servía 20 minutos, todas las veces, y ganaba el último chat."""
+    ana = crear_usuario("ana.unsolouso@gmail.com")
+    enlace = cliente.post("/yo/telegram/enlace", headers=ana).json()["enlace"]
+    codigo = enlace.split("start=")[1]
+    assert len(codigo) >= 20  # al azar, no sale de la cuenta ni de la hora
+    assert codigo not in _sql("select string_agg(huella, ',') from privado.telegram_enlaces")  # se guarda la huella
+
+    # Alguien que vio el QR lo escanea también: dos chats con el mismo código → no se conecta ninguno
+    tg.iniciar(111, "/start " + codigo, "Ana")
+    tg.iniciar(666, "/start " + codigo, "Intruso")
+    r = cliente.post("/yo/telegram/confirmar", headers=ana)
+    assert r.status_code == 409, r.text
+    assert _sql("select telegram_chat_id is null from public.duenos where email = 'ana.unsolouso@gmail.com'") == "t"
+    assert cliente.post("/yo/telegram/confirmar", headers=ana).status_code == 410  # y ese código ya no sirve
+
+    # Un enlace nuevo, usado una vez: conecta. Usarlo de nuevo, desde otro chat, ya no
+    estado = _conectar(cliente, tg, ana, 111)
+    assert estado["conectado"] is True
+    tg.iniciar(666, "/start " + codigo, "Intruso")
+    assert cliente.post("/yo/telegram/confirmar", headers=ana).status_code == 410
+    assert _sql("select telegram_chat_id from public.duenos where email = 'ana.unsolouso@gmail.com'") == "111"
+
+
+def test_el_codigo_vence_a_los_5_minutos(cliente, tg):
+    ana = crear_usuario("ana.enlacevencido@gmail.com")
+    enlace = cliente.post("/yo/telegram/enlace", headers=ana).json()["enlace"]
+    _sql("update privado.telegram_enlaces set vence = now() - interval '1 second' "
+         "where dueno_id = (select id from public.duenos where email = 'ana.enlacevencido@gmail.com')")
+    tg.iniciar(321, "/start " + enlace.split("start=")[1], "Ana")
+    assert cliente.post("/yo/telegram/confirmar", headers=ana).status_code == 410
+    assert _sql("select telegram_chat_id is null from public.duenos where email = 'ana.enlacevencido@gmail.com'") == "t"
+
+
+def test_al_cambiar_de_chat_se_avisa_al_chat_anterior(cliente, tg):
+    ana = crear_usuario("ana.cambia@gmail.com")
+    _conectar(cliente, tg, ana, 100)
+    tg.mensajes.clear()
+    _conectar(cliente, tg, ana, 200, "Otro")
+    assert any("ahora van a otro Telegram" in m and "Otro" in m for m in tg.para(100))
+    assert "Listo" in tg.para(200)[-1]
+    # Reconectar el MISMO chat no manda la alarma
+    tg.mensajes.clear()
+    _conectar(cliente, tg, ana, 200, "Otro")
+    assert tg.para(100) == []
 
 
 def test_avisos_de_caja_y_stock_bajo(cliente, tg):

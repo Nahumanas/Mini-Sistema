@@ -12,7 +12,8 @@ import { Dialogo } from "../ui/Dialogo";
 // comercio haya autorizado a Mantenete) y recién ahí lo cambia: desde ese momento cada factura nueva tiene validez
 // fiscal. Las de antes (y sus notas de crédito) siguen en prueba. Con facturas sin respuesta de ARCA no se cambia.
 // El CUIT lo escribe el jefe: antes de pasarlo, el administrador confirma con la constancia de inscripción que es de
-// este cliente (la base, además, no deja pasar un CUIT que ya factura en producción para otro cliente).
+// este cliente. La base, además, anota de quién es cada CUIT: si dos clientes cargaron el mismo, ninguno pasa hasta
+// que el administrador, mirando en ARCA, se lo asigna a uno ("Asignar CUIT a este cliente").
 
 const cuitConGuiones = (cuit: string) => cuit.replace(/^(\d{2})(\d{8})(\d)$/, "$1-$2-$3");
 
@@ -124,6 +125,19 @@ function CambiarAmbiente({ cliente, comercio, a, alCerrar, alListo }: {
       pie={
         <>
           <Boton onClick={alCerrar}>Cancelar</Boton>
+          {produccion && (
+            <Boton
+              variante="fantasma"
+              disabled={enviando || !constancia}
+              title="Solo si la base avisó que el CUIT está en disputa o es de un cliente que se dio de baja"
+              onClick={() => void hacer(
+                () => apiAdmin.asignarCuit(comercio.cuit, cliente.duenoId),
+                `Listo: el CUIT ${cuitConGuiones(comercio.cuit)} es de ${cliente.nombre || cliente.email}. Ahora tocá "Verificar y pasar".`,
+              )}
+            >
+              Asignar CUIT a este cliente
+            </Boton>
+          )}
           <Boton
             variante="primario"
             data-principal
